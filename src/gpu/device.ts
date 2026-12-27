@@ -1,4 +1,5 @@
 import { SolidsError } from '../errors';
+import { compileTogether } from './pipeline';
 
 export async function requestDevice(): Promise<GPUDevice> {
   // Typed as always present, but missing in browsers without WebGPU and on insecure origins.
@@ -32,14 +33,19 @@ const ERROR_FILTERS = ['validation', 'internal', 'out-of-memory'] as const;
  */
 export async function buildOnGpu<T>(device: GPUDevice, create: () => T): Promise<T> {
   for (const filter of ERROR_FILTERS) device.pushErrorScope(filter);
-  let result: T;
+  let built: ReturnType<typeof compileTogether<T>>;
   let scopes: Promise<GPUError | null>[];
   try {
-    result = create();
+    built = compileTogether(device, create);
   } finally {
     scopes = ERROR_FILTERS.map(() => device.popErrorScope());
   }
-  const error = (await Promise.all(scopes)).find((found) => found !== null);
+  const failure = built.compiled.then(
+    () => null,
+    (reason: unknown) => reason as Error,
+  );
+  const errors = [...(await Promise.all(scopes)), await failure];
+  const error = errors.find((found) => found !== null);
   if (error) throw new SolidsError('gpu-error', error.message);
-  return result;
+  return built.result;
 }

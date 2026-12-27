@@ -1,5 +1,9 @@
 /** Small helpers for the patterns every render pass repeats. */
 
+import { Bindings, Pipeline } from '../gpu/pipeline';
+
+export type RenderPipeline = Pipeline<GPURenderPipeline>;
+
 export interface PassPipelineOptions {
   readonly label: string;
   /** WGSL modules, joined in order. */
@@ -17,10 +21,10 @@ export interface PassPipelineOptions {
 export function createPassPipeline(
   device: GPUDevice,
   options: PassPipelineOptions,
-): GPURenderPipeline {
+): RenderPipeline {
   const { label, geometry, depthFormat, constants } = options;
   const module = device.createShaderModule({ label, code: options.code.join('\n') });
-  return device.createRenderPipeline({
+  const descriptor: GPURenderPipelineDescriptor = {
     label,
     layout: 'auto',
     vertex: {
@@ -38,24 +42,32 @@ export function createPassPipeline(
     ...(depthFormat && {
       depthStencil: { format: depthFormat, depthCompare: 'less', depthWriteEnabled: true },
     }),
-  });
+  };
+  return new Pipeline(
+    device,
+    label,
+    () => device.createRenderPipeline(descriptor),
+    () => device.createRenderPipelineAsync(descriptor),
+  );
 }
 
 /** Binds `resources` to group 0 in order. Null leaves out a binding that the shader does not use. */
 export function bindResources(
   device: GPUDevice,
-  pipeline: GPURenderPipeline,
+  pipeline: RenderPipeline,
   resources: readonly (GPUBindingResource | null)[],
-): GPUBindGroup {
-  return device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: resources.flatMap((resource, binding) => (resource ? [{ binding, resource }] : [])),
-  });
+): Bindings {
+  return new Bindings(() =>
+    device.createBindGroup({
+      layout: pipeline.handle.getBindGroupLayout(0),
+      entries: resources.flatMap((resource, binding) => (resource ? [{ binding, resource }] : [])),
+    }),
+  );
 }
 
 export interface DrawOptions {
-  readonly pipeline: GPURenderPipeline;
-  readonly bindings: GPUBindGroup;
+  readonly pipeline: RenderPipeline;
+  readonly bindings: Bindings;
   readonly targets: readonly GPUTextureView[];
   readonly depth?: GPUTextureView;
   /** Draw arguments of the quads, or omit for a fullscreen pass. */
@@ -79,8 +91,8 @@ export function drawPass(encoder: GPUCommandEncoder, options: DrawOptions): void
       },
     }),
   });
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0, bindings);
+  pass.setPipeline(pipeline.handle);
+  pass.setBindGroup(0, bindings.handle);
   if (quads === undefined) pass.draw(3);
   else pass.drawIndirect(quads, 0);
   pass.end();

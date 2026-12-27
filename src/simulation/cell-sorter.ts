@@ -1,4 +1,4 @@
-import { particleBytes, particleWgsl } from './layouts';
+import { BLOCK_SIZE, particleBytes, particleWgsl } from './layouts';
 import countParticlesWgsl from './shaders/count-particles.wgsl?raw';
 import gridWgsl from './shaders/grid.wgsl?raw';
 import placeParticlesWgsl from './shaders/place-particles.wgsl?raw';
@@ -13,13 +13,14 @@ export interface SorterSources {
   readonly params: GPUBuffer;
   readonly particles: GPUBuffer;
   readonly packed: boolean;
-  readonly cellCount: number;
+  /** Blocks of the grid. */
+  readonly blocks: number;
   /** WGSL constants for grid.wgsl. */
   readonly constants: string;
 }
 
 /**
- * Counting sort of the particles by grid cell. Neighbours in the pile then sit together in memory,
+ * Counting sort of the particles by grid cell, one block after another. Neighbours in the pile then sit together in memory,
  * which speeds up everything that goes through the grid.
  */
 export class CellSorter {
@@ -34,7 +35,7 @@ export class CellSorter {
   readonly #particleBytes: number;
 
   constructor(device: GPUDevice, sources: SorterSources) {
-    const { params, particles, packed, cellCount, constants } = sources;
+    const { params, particles, packed, blocks, constants } = sources;
     this.#particles = particles;
     this.#particleBytes = particleBytes(packed);
     const { STORAGE, COPY_SRC, COPY_DST } = GPUBufferUsage;
@@ -44,7 +45,7 @@ export class CellSorter {
       usage: STORAGE | COPY_SRC,
     });
 
-    const lengths = [cellCount];
+    const lengths = [blocks * BLOCK_SIZE ** 3];
     while (lengths.at(-1)! > 1) lengths.push(Math.ceil(lengths.at(-1)! / RUN));
     for (const length of lengths) {
       this.#levels.push(

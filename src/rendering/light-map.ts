@@ -4,6 +4,7 @@ import { particleWgsl } from '../simulation/layouts';
 import { FrameLayout } from './layouts';
 import {
   bindResources,
+  type RenderPipeline,
   createPassPipeline,
   drawPass,
   TextureSet,
@@ -65,7 +66,7 @@ export class LightMap {
     const frame = { buffer: frameBuffer };
     const ground = { buffer: simulation.groundBuffer };
     const fullscreen = (
-      pipeline: GPURenderPipeline,
+      pipeline: RenderPipeline,
       inputs: GPUBindingResource[],
       target: GPUTextureView,
     ): DrawOptions => ({

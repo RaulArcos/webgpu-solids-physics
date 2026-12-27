@@ -1,13 +1,16 @@
 // Shapes of the solids. Used by the solver to push grains and by the renderer to draw them.
-// Kept the same as in webgpu-water-physics, boats included, though only that engine draws those.
+// Kept the same as in webgpu-water-physics, boats included, though only that engine draws those. Only
+// this one has tracks, buckets and containers.
 
 const SHAPE_NONE = 0u;
 const SHAPE_SPHERE = 1u;
 const SHAPE_BOX = 2u;
-// Boats come last, so every shape from here on is one.
 const SHAPE_WORKBOAT = 3u;
 const SHAPE_DINGHY = 4u;
 const SHAPE_FREIGHTER = 5u;
+const SHAPE_TRACK = 6u;
+const SHAPE_BUCKET = 7u;
+const SHAPE_CONTAINER = 8u;
 
 struct Surface {
   // Negative inside the solid.
@@ -29,7 +32,7 @@ fn colliderVelocityAt(collider: Collider, point: vec3f) -> vec3f {
 }
 
 fn isBoat(shape: u32) -> bool {
-  return shape >= SHAPE_WORKBOAT;
+  return shape >= SHAPE_WORKBOAT && shape <= SHAPE_FREIGHTER;
 }
 
 fn boxDistance(point: vec3f, extent: vec3f) -> f32 {
@@ -109,6 +112,117 @@ fn boxSurface(point: vec3f, extent: vec3f) -> Surface {
   return Surface(nearest, normalize(side * axis));
 }
 
+// A box with a round front and back, like the track of a digger.
+fn trackSurface(point: vec3f, extent: vec3f) -> Surface {
+  let flat = max(extent.x - extent.y, 0.0);
+  let spoke = vec2f(point.x - clamp(point.x, -flat, flat), point.y);
+  let reach = length(spoke);
+  let around = reach - extent.y;
+  let beside = abs(point.z) - extent.z;
+  let outward = vec3f(spoke / max(reach, 1e-6), 0.0);
+  let sideways = vec3f(0.0, 0.0, select(-1.0, 1.0, point.z >= 0.0));
+  if (around > 0.0 && beside > 0.0) {
+    let distance = length(vec2f(around, beside));
+    return Surface(distance, (outward * around + sideways * beside) / distance);
+  }
+  if (around > beside) {
+    return Surface(around, outward);
+  }
+  return Surface(beside, sideways);
+}
+
+// Thickness of the walls of a bucket in cells. Anything thinner than a cell leaks.
+const BUCKET_WALL = 1.5;
+// Share of the wall from which grains are pushed back into the bucket and not out of it.
+// It has to be more than a cell, or some places have no grid node that holds the grains.
+const BUCKET_HOLD = 0.7;
+
+// An open shell between two side plates. The outline, seen from the side, is in BUCKET_PROFILE.
+fn bucketSurface(point: vec3f, extent: vec3f) -> Surface {
+  let scale = 2.0 * extent.xy;
+  let place = point.xy + extent.xy;
+  var nearest = vec2f(0.0);
+  var gap = 1e9;
+  // Largest distance beyond any piece of the shell. Negative on the inside.
+  var beyond = -1e9;
+  for (var i = 0; i < 4; i++) {
+    let a = BUCKET_PROFILE[i] * scale;
+    let along = BUCKET_PROFILE[i + 1] * scale - a;
+    let share = clamp(dot(place - a, along) / dot(along, along), 0.0, 1.0);
+    let on = a + along * share;
+    let distance = length(place - on);
+    if (distance < gap) {
+      gap = distance;
+      nearest = on;
+    }
+    let outward = vec2f(along.y, -along.x) / length(along);
+    beyond = max(beyond, dot(place - a, outward));
+  }
+  let tip = BUCKET_PROFILE[0] * scale;
+  let mouth = BUCKET_PROFILE[4] * scale - tip;
+  // Positive in front of the opening.
+  let ahead = dot(place - tip, vec2f(-mouth.y, mouth.x) / length(mouth));
+  let away = vec3f((place - nearest) / max(gap, 1e-6), 0.0);
+  let side = vec3f(0.0, 0.0, select(-1.0, 1.0, point.z >= 0.0));
+  let beside = abs(point.z) - extent.z;
+
+  if (beside < 0.0) {
+    if (beyond < 0.0) {
+      // In the bucket or in front of it.
+      if (ahead < 0.0 && -beside < gap) {
+        return Surface(-beside, -side);
+      }
+      return Surface(gap, away);
+    }
+    if (gap < BUCKET_HOLD * BUCKET_WALL) {
+      return Surface(-gap, -away);
+    }
+    return Surface(gap - BUCKET_WALL, away);
+  }
+  // Level with a side plate, or past it.
+  let around = max(select(-1e9, gap - BUCKET_WALL, beyond > 0.0), ahead);
+  if (around >= 0.0) {
+    return Surface(
+      max(around, beside - BUCKET_WALL),
+      select(away, vec3f(normalize(vec2f(-mouth.y, mouth.x)), 0.0), ahead >= around),
+    );
+  }
+  if (beside < BUCKET_HOLD * BUCKET_WALL) {
+    return Surface(-beside, -side);
+  }
+  return Surface(beside - BUCKET_WALL, side);
+}
+
+// Thickness of the walls and the floor of a container in cells.
+const CONTAINER_WALL = 2.0;
+// Share of a wall from which grains are pushed back into the container.
+const CONTAINER_HOLD = 0.6;
+
+// A box that is open at the top. `extent` is that of its outside.
+fn containerSurface(point: vec3f, extent: vec3f) -> Surface {
+  let side = select(vec3f(-1.0), vec3f(1.0), point >= vec3f(0.0));
+  // How far beyond each wall and the floor, seen from the room inside.
+  let past = vec3f(abs(point.xz) - (extent.xz - CONTAINER_WALL), CONTAINER_WALL - extent.y - point.y);
+  let deepest = max(past.x, max(past.y, past.z));
+  var inwards = vec3f(0.0, 1.0, 0.0);
+  if (deepest == past.x) {
+    inwards = vec3f(-side.x, 0.0, 0.0);
+  } else if (deepest == past.y) {
+    inwards = vec3f(0.0, 0.0, -side.z);
+  }
+  let isBelowRim = point.y < extent.y;
+  if (deepest < 0.0) {
+    // Above the rim, the walls are no longer beside it but below.
+    let rise = max(point.y - extent.y, 0.0);
+    return Surface(length(vec2f(deepest, rise)), inwards);
+  }
+  let isOutside = any(abs(point.xz) > extent.xz) || point.y < -extent.y;
+  if (isBelowRim && !isOutside && deepest < CONTAINER_HOLD * CONTAINER_WALL) {
+    return Surface(-deepest, inwards);
+  }
+  return boxSurface(point, extent);
+}
+
 fn boatSurface(shape: u32, point: vec3f, extent: vec3f) -> Surface {
   let step = vec2f(1.0, -1.0) * 0.01 * extent.y;
   let gradient = step.xyy * boatDistance(shape, point + step.xyy, extent) +
@@ -137,6 +251,12 @@ fn colliderSurface(collider: Collider, point: vec3f) -> Surface {
   var surface: Surface;
   if (collider.shape == SHAPE_BOX) {
     surface = boxSurface(local, collider.extent);
+  } else if (collider.shape == SHAPE_TRACK) {
+    surface = trackSurface(local, collider.extent);
+  } else if (collider.shape == SHAPE_BUCKET) {
+    surface = bucketSurface(local, collider.extent);
+  } else if (collider.shape == SHAPE_CONTAINER) {
+    surface = containerSurface(local, collider.extent);
   } else {
     surface = boatSurface(collider.shape, local, collider.extent);
   }

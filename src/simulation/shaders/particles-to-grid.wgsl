@@ -5,21 +5,66 @@
 @group(0) @binding(2) var<storage, read_write> accumulator: array<AccumulatorCell>;
 @group(0) @binding(3) var<storage, read> blockStates: array<u32>;
 @group(0) @binding(4) var<uniform> materials: array<Material, MAX_MATERIALS>;
+@group(0) @binding(5) var<storage, read> activeGroups: array<u32>;
+
+// Without the list, all particles have their turn.
+override usesList: bool = false;
 
 // Resists only compression and expansion. It stops a pile from ringing like a spring, and leaves
 // sliding to friction.
 const BULK_VISCOSITY = 0.12;
 
+// Particles that are next to each other in memory mostly share a block. They add up what they give
+// to the nodes around it in here first, since many of them writing to the same place in a buffer
+// have to wait for each other.
+override usesTile: bool = false;
+const TILE = BLOCK_SIZE + 2u;
+const TILE_NODES = TILE * TILE * TILE;
+var<workgroup> tile: array<array<atomic<i32>, 4>, TILE_NODES>;
+var<workgroup> tileBlock: vec3u;
+
 @compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= params.particleCount) {
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
+  var first = group.x;
+  if (usesList) {
+    first = activeGroups[first];
+  }
+  first *= 64u;
+  if (!usesTile) {
+    scatter(first + local, vec3u(0u));
     return;
   }
-  let state = blockStates[blockOf(cellAt(particlePosition(id.x)))];
+  if (local == 0u) {
+    let middle = min(first + 32u, params.particleCount - 1u);
+    tileBlock = cellAt(particlePosition(middle)) / BLOCK_SIZE;
+  }
+  let block = workgroupUniformLoad(&tileBlock);
+  scatter(first + local, block);
+  workgroupBarrier();
+  for (var i = local; i < TILE_NODES; i += 64u) {
+    let mass = atomicLoad(&tile[i][3]);
+    if (mass == 0) {
+      continue;
+    }
+    let place = vec3u(i % TILE, (i / TILE) % TILE, i / (TILE * TILE));
+    let node = nodeAt(vec3i(block * BLOCK_SIZE + place) - 1).index;
+    atomicAdd(&accumulator[node].momentumX, atomicLoad(&tile[i][0]));
+    atomicAdd(&accumulator[node].momentumY, atomicLoad(&tile[i][1]));
+    atomicAdd(&accumulator[node].momentumZ, atomicLoad(&tile[i][2]));
+    atomicAdd(&accumulator[node].mass, mass);
+  }
+}
+
+fn scatter(index: u32, block: vec3u) {
+  if (index >= params.particleCount) {
+    return;
+  }
+  let cell = cellAt(particlePosition(index));
+  let state = blockStates[blockOf(cell)];
   if (state == ASLEEP) {
     return;
   }
-  let particle = loadParticle(id.x);
+  let particle = loadParticle(index);
   let material = materials[particle.kind & 15u];
 
   // Hooke's law on the logarithmic strain, with both Lamé constants equal. Per unit of density.
@@ -48,6 +93,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let affineMomentum = affine - stress * 4.0;
 
   let kernel = kernelAt(particle.position);
+  let inTile = usesTile && all(cell / BLOCK_SIZE == block);
+  let corner = kernel.base - vec3i(block * BLOCK_SIZE) + 1;
   for (var z = 0; z < 3; z++) {
     for (var y = 0; y < 3; y++) {
       for (var x = 0; x < 3; x++) {
@@ -55,6 +102,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let toNode = vec3f(vec3i(x, y, z) - 1) - kernel.fraction;
         let node = nodeAt(kernel.base + vec3i(x, y, z));
         let momentum = mass * node.mirror * (velocity + affineMomentum * toNode);
+        if (inTile) {
+          let place = vec3u(corner + vec3i(x, y, z));
+          let i = place.x + TILE * (place.y + TILE * place.z);
+          atomicAdd(&tile[i][0], toFixed(momentum.x));
+          atomicAdd(&tile[i][1], toFixed(momentum.y));
+          atomicAdd(&tile[i][2], toFixed(momentum.z));
+          atomicAdd(&tile[i][3], toFixed(mass));
+          continue;
+        }
         atomicAdd(&accumulator[node.index].momentumX, toFixed(momentum.x));
         atomicAdd(&accumulator[node.index].momentumY, toFixed(momentum.y));
         atomicAdd(&accumulator[node.index].momentumZ, toFixed(momentum.z));

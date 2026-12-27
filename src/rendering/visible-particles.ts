@@ -4,6 +4,7 @@ import { particleWgsl } from '../simulation/layouts';
 import countParticlesWgsl from '../simulation/shaders/count-particles.wgsl?raw';
 import gridWgsl from '../simulation/shaders/grid.wgsl?raw';
 import { createStage, runStage, type Stage } from '../simulation/stage';
+import { FrameLayout } from './layouts';
 import selectVisibleWgsl from './shaders/select-visible.wgsl?raw';
 
 /** Works out each frame which particles can be seen, so the rest is never drawn. */
@@ -17,7 +18,7 @@ export class VisibleParticles {
   readonly #count: Stage;
   readonly #select: Stage;
 
-  constructor(simulation: GranularSimulation, hidesBuried: boolean) {
+  constructor(simulation: GranularSimulation, frameBuffer: GPUBuffer, hidesBuried: boolean) {
     const { device, config, paramsBuffer, particleBuffer, groundBuffer, packed } = simulation;
     this.#simulation = simulation;
     const { STORAGE, COPY_DST, COPY_SRC, INDIRECT } = GPUBufferUsage;
@@ -37,8 +38,8 @@ export class VisibleParticles {
     this.#select = createStage(
       device,
       'select visible',
-      [...base, selectVisibleWgsl],
-      [paramsBuffer, particleBuffer, this.#counts, groundBuffer, this.list, this.draw],
+      [...base, FrameLayout.wgsl, selectVisibleWgsl],
+      [paramsBuffer, particleBuffer, this.#counts, groundBuffer, this.list, this.draw, frameBuffer],
       { hidesBuried: hidesBuried ? 1 : 0 },
     );
   }

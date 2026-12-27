@@ -42,8 +42,19 @@ export interface Layer {
   readonly top: (x: number, z: number) => number;
 }
 
-/** Offset from the lattice as a share of the spacing. Hides the grid pattern in the surface. */
+/** Random offset from the lattice as a share of the spacing. */
 const JITTER = 0.25;
+/**
+ * Each row is also moved along itself, by a share of the spacing that never repeats. Without it, rows
+ * and columns show in the surface. Moving less than the full spacing keeps particles apart.
+ */
+const ROW_SHIFT = 0.6;
+/** The multiples of these spread evenly between whole numbers. */
+const SHIFT_PER_ROW = 0.618034;
+const SHIFT_PER_LEVEL = 0.754878;
+
+const rowShift = (row: number, level: number) =>
+  (((row * SHIFT_PER_ROW + level * SHIFT_PER_LEVEL) % 1) - 0.5) * ROW_SHIFT;
 
 /** Height of the solid ground in metres and the material it is drawn with. */
 export type Ground = (
@@ -213,9 +224,9 @@ export function seedLayers(
         const steps = Math.round((top - bottom) / spacing);
         for (let j = 0; j < steps; j++) {
           push(
-            min[0] + (i + jitter()) * alongX.step,
+            min[0] + (i + jitter() + rowShift(k, j)) * alongX.step,
             bottom + ((j + jitter()) * (top - bottom)) / steps,
-            min[1] + (k + jitter()) * alongZ.step,
+            min[1] + (k + jitter() + rowShift(i, j)) * alongZ.step,
             layer,
           );
         }

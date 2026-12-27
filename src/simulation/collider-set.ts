@@ -1,7 +1,21 @@
 import { StructArray } from '../gpu/struct';
-import { angularVelocity, NO_ROTATION, type Quaternion } from '../math/quaternion';
-import { length, scale, subtract, type Vec3 } from '../math/vec3';
-import { colliderExtent, massProperties, shapeId, type Collider } from './collider';
+import {
+  angularVelocity,
+  multiply,
+  NO_ROTATION,
+  rotateVector,
+  type Quaternion,
+} from '../math/quaternion';
+import { add, scale, subtract, type Vec3 } from '../math/vec3';
+import { BodySet } from './body-set';
+import {
+  boundingRadius,
+  colliderExtent,
+  isLoose,
+  massProperties,
+  shapeId,
+  type Collider,
+} from './collider';
 import { PARTICLES_PER_CELL, type SimulationConfig } from './config';
 import { ColliderLayout, MAX_COLLIDERS } from './layouts';
 
@@ -29,17 +43,25 @@ interface Slot {
  */
 export class ColliderSet {
   readonly buffer: GPUBuffer;
+  readonly bodies: BodySet;
   readonly #device: GPUDevice;
   readonly #config: SimulationConfig;
   readonly #readback: GPUBuffer;
-  readonly #slots: (Slot | null)[] = Array.from({ length: MAX_COLLIDERS }, () => null);
+  readonly #slots: (Slot | null)[];
   #reading = false;
-  /** Goes up whenever a pose is set from here, so older readbacks can be ignored. */
-  #revision = 0;
+  /** Slots with a pose set from here since the last read began, which knows only the old one. */
+  readonly #changed = new Set<number>();
 
-  constructor(device: GPUDevice, config: SimulationConfig) {
+  /** `capacity` is how many slots to use. The rest is left for others to fill in. */
+  constructor(
+    device: GPUDevice,
+    config: SimulationConfig,
+    readonly capacity = MAX_COLLIDERS,
+  ) {
     this.#device = device;
+    this.#slots = Array.from({ length: capacity }, () => null);
     this.#config = config;
+    this.bodies = new BodySet(device, config);
     const size = ColliderLayout.size * MAX_COLLIDERS;
     const { STORAGE, COPY_DST, COPY_SRC, MAP_READ } = GPUBufferUsage;
     this.buffer = device.createBuffer({
@@ -93,12 +115,14 @@ export class ColliderSet {
       this.#follow(slot, index, elapsed);
       this.#updateForces(slot, index);
     });
+    this.bodies.update(this.slots, elapsed);
   }
 
   /** Puts loose colliders back where they started. */
   reset(): void {
+    this.bodies.reset();
     this.#slots.forEach((slot, index) => {
-      if (slot?.collider.density === undefined) return;
+      if (!slot || !isLoose(slot.collider)) return;
       slot.collider.position = slot.position = slot.startPosition;
       slot.collider.rotation = slot.rotation = slot.startRotation;
       this.#upload(index, [0, 0, 0], [0, 0, 0]);
@@ -107,19 +131,21 @@ export class ColliderSet {
 
   /** Records a copy of the colliders. Call `finishRead` after submitting. */
   recordRead(encoder: GPUCommandEncoder): void {
+    this.bodies.recordRead(encoder);
     if (!this.#reading) encoder.copyBufferToBuffer(this.buffer, 0, this.#readback, 0);
   }
 
   finishRead(): void {
-    if (this.#reading || !this.#slots.some((slot) => slot?.collider.density !== undefined)) return;
+    this.bodies.finishRead();
+    if (this.#reading || !this.#slots.some((slot) => slot && isLoose(slot.collider))) return;
     this.#reading = true;
-    const revision = this.#revision;
+    this.#changed.clear();
     this.#readback.mapAsync(GPUMapMode.READ).then(
       () => {
         const data = new Float32Array(this.#readback.getMappedRange().slice(0));
         this.#readback.unmap();
         this.#reading = false;
-        if (revision === this.#revision) this.#applyPoses(data);
+        this.#applyPoses(data);
       },
       // Mapping only fails when the buffer or device is destroyed, and then nobody needs the data.
       () => undefined,
@@ -127,11 +153,14 @@ export class ColliderSet {
   }
 
   destroy(): void {
+    this.bodies.destroy();
     this.buffer.destroy();
     this.#readback.destroy();
   }
 
   #follow(slot: Slot, index: number, elapsed: number): void {
+    // The GPU moves the parts of a body.
+    if (slot.collider.body) return;
     const { position, rotation = NO_ROTATION, density } = slot.collider;
     const moved = position !== slot.position || rotation !== slot.rotation;
     if (!moved && !slot.moving) return;
@@ -180,12 +209,13 @@ export class ColliderSet {
   #upload(index: number, velocity: Vec3, spin: Vec3): void {
     const slot = this.#slots[index];
     if (!slot) return;
-    this.#revision++;
+    this.#changed.add(index);
 
-    const { collider, position, rotation } = slot;
+    const { collider } = slot;
+    const { position, rotation } = inWorld(slot);
     const { cellSize, timeStep, tankOrigin } = this.#config;
     const extent = scale(colliderExtent(collider), 1 / cellSize);
-    const body = massProperties(collider);
+    const body = isLoose(collider) ? massProperties(collider) : null;
     const particleMass = this.#particleMass();
     const inverse = (moment: number) => (particleMass * cellSize ** 2) / moment;
 
@@ -194,7 +224,7 @@ export class ColliderSet {
       center: scale(subtract(position, tankOrigin), 1 / cellSize),
       shape: shapeId(collider),
       extent,
-      radius: length(extent),
+      radius: boundingRadius(collider, extent),
       velocity: scale(velocity, timeStep / cellSize),
       inverseMass: body ? particleMass / body.mass : 0,
       angularVelocity: scale(spin, timeStep),
@@ -209,7 +239,8 @@ export class ColliderSet {
     const { cellSize, tankOrigin } = this.#config;
     const { offsets, size } = ColliderLayout;
     this.#slots.forEach((slot, index) => {
-      if (slot?.collider.density === undefined) return;
+      if (this.#changed.has(index)) return;
+      if (!slot || !isLoose(slot.collider)) return;
       // The user moved it while the read was on its way. The next update uploads that.
       if (slot.collider.position !== slot.position) return;
       const start = (index * size) / 4;
@@ -228,6 +259,17 @@ export class ColliderSet {
       ];
     });
   }
+}
+
+/** Where a collider is, also when its own pose is relative to a body. */
+function inWorld({ collider, position, rotation }: Slot): { position: Vec3; rotation: Quaternion } {
+  const { body } = collider;
+  if (!body) return { position, rotation };
+  const turn = body.rotation ?? NO_ROTATION;
+  return {
+    position: add(body.position, rotateVector(turn, position)),
+    rotation: multiply(turn, rotation),
+  };
 }
 
 const EMPTY_SLOT = new ArrayBuffer(ColliderLayout.size);

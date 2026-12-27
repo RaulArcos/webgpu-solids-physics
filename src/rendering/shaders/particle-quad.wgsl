@@ -1,4 +1,6 @@
-// Draws each particle as a camera-facing quad that the fragment stage treats as a sphere.
+// Finds which particle is in front at each pixel, and how far away. Particles are quads that face the
+// camera and that the fragment stage treats as spheres. Everything about color comes later, once per
+// pixel, since many particles overlap.
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> particles: array<StoredParticle>;
@@ -7,25 +9,30 @@
 
 struct QuadVertex {
   @builtin(position) clip: vec4f,
-  // -1 to 1 across the quad.
+  // -1 to 1 across the particle.
   @location(0) corner: vec2f,
-  @location(1) viewCenter: vec3f,
+  @location(1) @interpolate(flat) viewZ: f32,
   @location(2) @interpolate(flat) radius: f32,
-  // Material in the lowest 4 bits, random above.
-  @location(3) @interpolate(flat) kind: u32,
-  @location(4) @interpolate(flat) wetness: f32,
+  @location(3) @interpolate(flat) index: u32,
+  // Grains across the particle. Negative for a loose one, which is not more than those.
+  @location(4) @interpolate(flat) grains: f32,
 }
 
 struct SurfaceOutput {
   // From the camera plane, in metres.
   @location(0) distance: f32,
-  // Square root of the color, and the wetness in alpha.
-  @location(1) albedo: vec4f,
+  // Index of the particle plus 1, or 0 for none.
+  @location(1) particle: u32,
   @builtin(frag_depth) depth: f32,
 }
 
-// Loose grains are drawn smaller than particles that are part of a pile.
-const LOOSE_SCALE = 0.5;
+// Below this density a particle is drawn as the few grains that it stands for.
+const LOOSE_DENSITY = 0.4;
+const MOST_GRAINS = 6.0;
+const TURN = 6.2831853;
+// How far in the edge of a particle is frayed, so that heaps do not look like they are made of beads.
+// With more than 0.3, there would be gaps between particles at rest.
+const FRAY = 0.26;
 
 @vertex
 fn vertexMain(
@@ -36,25 +43,63 @@ fn vertexMain(
   let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
   let position = particlePosition(index) + particleVelocity(index) * frame.lead;
   let center = (frame.view * vec4f(position * frame.cellSize + frame.tankMin, 1.0)).xyz;
-  let crowding = smoothstep(0.1, 0.6, particleDensity(index));
-  let radius = frame.particleRadius * mix(LOOSE_SCALE, 1.0, crowding);
-  let clip = frame.projection * vec4f(center + vec3f(corner * radius, 0.0), 1.0);
-  return QuadVertex(clip, corner, center, radius, particleKind(index), particleWetness(index));
+  let radius = frame.particleRadius;
+  let size = materials[particleKind(index) & 15u].grainSize;
+  let pixels = radius * 0.5 * frame.resolution.y * frame.projection[1].y / max(-center.z, 1e-3);
+  var grains = round(clamp(min(2.0 * radius / size, pixels), 2.0, 3.0 * MOST_GRAINS));
+  if (particleDensity(index) < LOOSE_DENSITY) {
+    grains = -clamp(round(0.5 * grains), 2.0, MOST_GRAINS);
+  }
+  // Leaves room to turn the square that loose grains are in.
+  let reach = corner * select(1.0, sqrt(2.0), grains < 0.0);
+  let clip = frame.projection * vec4f(center + vec3f(reach * radius, 0.0), 1.0);
+  return QuadVertex(clip, reach, center.z, radius, index, grains);
+}
+
+fn turn(v: vec2f, angle: f32) -> vec2f {
+  let c = cos(angle);
+  let s = sin(angle);
+  return vec2f(c * v.x - s * v.y, s * v.x + c * v.y);
 }
 
 @fragment
 fn fragmentMain(in: QuadVertex) -> SurfaceOutput {
-  let squared = dot(in.corner, in.corner);
+  var place = in.corner;
+  var size = 1.0;
+  if (in.grains < 0.0) {
+    let across = -in.grains;
+    let seed = particleKind(in.index) >> 4u;
+    let turned = turn(in.corner, random(vec3u(seed, 1u, 2u)).x * TURN);
+    if (any(abs(turned) >= vec2f(1.0))) {
+      discard;
+    }
+    let scaled = (turned * 0.5 + 0.5) * across;
+    let cell = floor(scaled);
+    let chance = random(vec3u(vec2u(cell), seed));
+    let radius = 0.26 + 0.24 * chance.z;
+    // Not all of the same size, and never cut off by the edge of the cell.
+    place = (scaled - cell - mix(vec2f(radius), vec2f(1.0 - radius), chance.xy)) / radius;
+    size = 2.0 * radius / across;
+    // Chips off the round, to get the corners of broken soil and stone.
+    let cuts = random(vec3u(vec2u(cell), seed + 4096u));
+    for (var i = 0u; i < 3u; i++) {
+      let side = turn(vec2f(1.0, 0.0), (f32(i) + 0.8 * cuts[i]) * TURN / 3.0);
+      if (dot(place, side) > 0.45 + 0.35 * cuts[(i + 1u) % 3u]) {
+        discard;
+      }
+    }
+  }
+  let squared = dot(place, place);
   if (squared > 1.0) {
     discard;
   }
-  let local = vec3f(in.corner, sqrt(1.0 - squared)) * in.radius;
-  let viewZ = in.viewCenter.z + local.z;
+  if (in.grains > 0.0 && squared > 1.0 - FRAY) {
+    let cell = vec2u((in.corner * 0.5 + 0.5) * in.grains);
+    if (squared > 1.0 - FRAY * random(vec3u(cell, particleKind(in.index) >> 4u)).x) {
+      discard;
+    }
+  }
+  let viewZ = in.viewZ + sqrt(1.0 - squared) * size * in.radius;
   let clip = frame.projection * vec4f(0.0, 0.0, viewZ, 1.0);
-
-  // The grains are fixed to the particle and not to the camera.
-  let turned = transpose(mat3x3f(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz)) * local;
-  let pixel = -viewZ * 2.0 / (frame.projection[1].y * frame.resolution.y);
-  let color = grainColor(materials[in.kind & 15u], turned, in.kind >> 4u, pixel);
-  return SurfaceOutput(-viewZ, vec4f(sqrt(color), clamp(in.wetness, 0.0, 1.0)), clip.z / clip.w);
+  return SurfaceOutput(-viewZ, in.index + 1u, clip.z / clip.w);
 }

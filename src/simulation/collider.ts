@@ -1,6 +1,7 @@
 import { SolidsError } from '../errors';
 import type { Quaternion } from '../math/quaternion';
-import type { Vec3 } from '../math/vec3';
+import { length, type Vec3 } from '../math/vec3';
+import type { Body, Load } from './body';
 
 interface ColliderBase {
   /** Centre of the solid. Assign a new value to move it. */
@@ -25,6 +26,21 @@ interface ColliderBase {
   torque?: Vec3;
   /** `#rgb` or `#rrggbb`. Defaults to the `colliderColor` of the appearance. */
   color?: string;
+  /** False to feel but not see it, for example because a `Model` is drawn in its place. */
+  visible?: boolean;
+  /** Friction with the material, instead of the `colliderFriction` of the tank. */
+  friction?: number;
+  /**
+   * Speed in m/s of a belt that runs around the solid, like the tracks of a digger or a conveyor.
+   * Forwards is towards the solid's own x axis.
+   */
+  belt?: number;
+  /** Makes it part of a machine. `position` and `rotation` are then relative to that. */
+  body?: Body;
+  /** Keep `load` up to date. Always on for the parts of a `body`. */
+  measureLoad?: boolean;
+  /** Filled in by the simulation, a few frames late. */
+  load?: Load;
 }
 
 export interface SphereCollider extends ColliderBase {
@@ -34,18 +50,67 @@ export interface SphereCollider extends ColliderBase {
 
 export interface BoxCollider extends ColliderBase {
   readonly shape: 'box';
-  /** Full size on each axis. */
+  /** Full size on each axis. Grains may get through anything thinner than two grid cells. */
   readonly size: Vec3;
 }
 
-/** A solid that the material piles up against. */
-export type Collider = SphereCollider | BoxCollider;
+/** A box with a round front and back, for the tracks of a vehicle. */
+export interface TrackCollider extends ColliderBase {
+  readonly shape: 'track';
+  /** Full size on each axis. The ends are half circles as high as the track. */
+  readonly size: Vec3;
+}
+
+/**
+ * An open bucket, such as that of a digger. Give it a `Model` to look at, since it is only felt.
+ *
+ * Seen from the side, x goes from the hinge to the teeth, and the shell bulges out towards y. The
+ * opening looks towards negative y. See `BUCKET_PROFILE` for the exact outline.
+ */
+export interface BucketCollider extends ColliderBase {
+  readonly shape: 'bucket';
+  /**
+   * Room inside: from hinge to teeth, depth and width. The walls come on top of that, a little
+   * thicker than a grid cell. For the mass, `density` counts as if this were a solid block.
+   */
+  readonly size: Vec3;
+}
+
+/** A box without a lid, such as a skip or the hold of a barge. Only felt, so give it a `Model`. */
+export interface ContainerCollider extends ColliderBase {
+  readonly shape: 'container';
+  /**
+   * Full size on each axis, measured outside. The walls and the floor are two grid cells thick. For
+   * the mass, `density` counts as if this were a solid block.
+   */
+  readonly size: Vec3;
+}
+
+/** Inside of a bucket seen from the side, from the teeth to the hinge, as shares of its size. */
+export const BUCKET_PROFILE = [
+  [1, 0],
+  [0.77, 0.66],
+  [0.49, 1],
+  [0.18, 0.83],
+  [0.03, 0.2],
+] as const;
+
+/**
+ * A solid that the material piles up against. Those of a `SolidsLayer` are only felt by the material,
+ * and not by the water around it.
+ */
+export type Collider =
+  SphereCollider | BoxCollider | TrackCollider | BucketCollider | ContainerCollider;
+
+/** Whether the grains carry it by itself, not as part of a body. */
+export const isLoose = ({ density, body }: Collider): boolean =>
+  density !== undefined && body === undefined;
 
 /**
  * Values of `shape` in the shaders. 0 marks an unused slot, and 3 to 5 are the boats of
  * webgpu-water-physics.
  */
-export const SHAPE_IDS = { sphere: 1, box: 2 } as const;
+export const SHAPE_IDS = { sphere: 1, box: 2, track: 6, bucket: 7, container: 8 } as const;
 
 export function shapeId(collider: Collider): number {
   return SHAPE_IDS[collider.shape];
@@ -56,6 +121,12 @@ export function colliderExtent(collider: Collider): Vec3 {
   if (collider.shape === 'sphere') return [collider.radius, collider.radius, collider.radius];
   const [x, y, z] = collider.size;
   return [x / 2, y / 2, z / 2];
+}
+
+/** Radius of a sphere around it, where `extent` is in cells. */
+export function boundingRadius(collider: Collider, extent: Vec3): number {
+  // The walls of a bucket lie outside of its extent, see collider.wgsl.
+  return length(extent) + (collider.shape === 'bucket' ? 1.7 : 0);
 }
 
 export interface MassProperties {

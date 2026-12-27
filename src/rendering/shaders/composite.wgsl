@@ -6,12 +6,22 @@
 @group(0) @binding(2) var surface: texture_2d<f32>;
 // The same before smoothing, always at full size.
 @group(0) @binding(3) var rawSurface: texture_2d<f32>;
-@group(0) @binding(4) var albedo: texture_2d<f32>;
+// Index of the particle in front plus 1, or 0 for none.
+@group(0) @binding(4) var particleImage: texture_2d<u32>;
 @group(0) @binding(5) var lightMap: texture_2d<f32>;
 @group(0) @binding(6) var linearSampler: sampler;
 @group(0) @binding(7) var<uniform> materials: array<Material, MAX_MATERIALS>;
 @group(0) @binding(8) var<storage, read> ground: array<vec2f>;
+// Alpha is 1 for those that are not drawn.
 @group(0) @binding(9) var<uniform> colliderColors: array<vec4f, MAX_COLLIDERS>;
+@group(0) @binding(10) var<uniform> shadowFrame: ShadowFrame;
+@group(0) @binding(11) var modelShadows: texture_depth_2d;
+@group(0) @binding(12) var shadowSampler: sampler_comparison;
+// From the camera plane, in metres. 0 where there is no model.
+@group(0) @binding(13) var modelDistance: texture_2d<f32>;
+@group(0) @binding(14) var modelColor: texture_2d<f32>;
+@group(0) @binding(15) var modelNormal: texture_2d<f32>;
+@group(0) @binding(16) var<storage, read> particles: array<StoredParticle>;
 
 const GROUND_STEPS = 48;
 const GROUND_REFINEMENTS = 5;
@@ -96,6 +106,58 @@ fn shadeGrains(dry: vec3f, wetness: f32, point: vec3f, normal: vec3f, direction:
   return lit + sheen * SUN_COLOR;
 }
 
+fn roughen(normal: vec3f, tilt: vec3f) -> vec3f {
+  return normalize(normal + tilt - normal * dot(tilt, normal));
+}
+
+// Where two materials meet, each grain belongs to one or the other. Without this, the round edges of
+// the particles would show. `depth` is the distance from the camera plane.
+fn particleOfGrain(pixel: vec2i, point: vec3f, depth: f32, pixelSize: f32) -> u32 {
+  let own = textureLoad(particleImage, pixel, 0).x;
+  var size = materials[particleKind(own - 1u) & 15u].grainSize;
+  var center = vec3f(0.0);
+  var chance = vec3f(0.0);
+  if (size > 1.5 * pixelSize) {
+    let grain = grainAt(point / size);
+    center = grain.center;
+    chance = grain.chance;
+  } else {
+    size = 1.5 * pixelSize;
+    let cell = floor(GRAIN_TURN * point / size);
+    center = (cell + 0.5) * GRAIN_TURN;
+    chance = randomAt(cell);
+  }
+  let offset = (chance - 0.5) * 1.6 * frame.particleRadius;
+  let place = (frame.view * vec4f(center * size + offset, 1.0)).xyz;
+  let clip = frame.projection * vec4f(place, 1.0);
+  let uv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
+  let there = vec2i(uv * frame.resolution);
+  if (any(there < vec2i(0)) || any(there >= vec2i(frame.resolution))) {
+    return own - 1u;
+  }
+  let other = textureLoad(particleImage, there, 0).x;
+  let gap = abs(textureLoad(rawSurface, there, 0).x - depth);
+  return select(own, other, other > 0u && gap < 3.0 * frame.particleRadius) - 1u;
+}
+
+// The pattern stays in place under material that rests. Material that moves takes its own along.
+fn lookOfParticle(index: u32, material: Material, point: vec3f, pixelSize: f32) -> GrainLook {
+  let velocity = particleVelocity(index);
+  let moving = smoothstep(0.06, 0.3, length(velocity) * frame.speedUnit);
+  var look = GrainLook(vec3f(0.0), vec3f(0.0));
+  if (moving < 1.0) {
+    look = grainLook(material, point, pixelSize);
+  }
+  if (moving > 0.0) {
+    let center = (particlePosition(index) + velocity * frame.lead) * frame.cellSize + frame.tankMin;
+    let start = random(vec3u(particleKind(index) >> 4u, 5u, 9u)) * 97.0 * material.grainSize;
+    let own = grainLook(material, point - center + start, pixelSize);
+    look.tint = mix(look.tint, own.tint, moving);
+    look.tilt = mix(look.tilt, own.tilt, moving);
+  }
+  return look;
+}
+
 fn traceGround(direction: vec3f, limit: f32) -> Grains {
   let miss = Grains(NO_HIT, vec3f(0.0));
   if (frame.hasGround == 0u) {
@@ -153,8 +215,9 @@ fn traceGround(direction: vec3f, limit: f32) -> Grains {
   let cell = vec2u(clamp((point.xz - frame.tankMin.xz) / frame.cellSize, vec2f(0.0), grid - 1.0));
   let material = materials[u32(ground[cell.x + u32(grid.x) * cell.y].y)];
   let pixel = distance * 2.0 * length(frame.cameraUp) / frame.resolution.y;
-  let color = grainColor(material, point, 0u, pixel);
-  return Grains(distance, shadeGrains(color, 0.0, point, normal, direction));
+  let look = grainLook(material, point, pixel);
+  let rough = roughen(normal, look.tilt);
+  return Grains(distance, shadeGrains(material.color * look.tint, 0.0, point, rough, direction));
 }
 
 // The nearest grains along a pixel's ray, no further than `limit`.
@@ -163,18 +226,46 @@ fn traceGrains(position: vec2f, limit: f32) -> Grains {
   let ray = cameraRay(position);
   let direction = normalize(ray);
   var distance = NO_HIT;
+  var nearest = NO_HIT;
   let center = surfaceOffset(pixel);
   if (center.w > 0.0) {
     distance = center.w * length(ray);
+    // Smoothing can push a thin layer into the ground.
+    nearest = min(distance, textureLoad(rawSurface, pixel, 0).x * length(ray));
   }
-  let below = traceGround(direction, min(limit, distance));
-  if (below.distance < distance || distance >= limit) {
+  let below = traceGround(direction, min(limit, nearest));
+  if (below.distance < nearest || distance >= limit) {
     return below;
   }
   let point = frame.cameraPosition + direction * distance;
   let normal = flattenAgainstWalls(surfaceNormal(pixel, center), point);
-  let look = textureLoad(albedo, pixel, 0);
-  return Grains(distance, shadeGrains(look.rgb * look.rgb, look.a, point, normal, direction));
+  let pixelSize = center.w * 2.0 / (frame.projection[1].y * frame.resolution.y);
+  let index = particleOfGrain(pixel, point, center.w, pixelSize);
+  let material = materials[particleKind(index) & 15u];
+  let look = lookOfParticle(index, material, point, pixelSize);
+  let rough = roughen(normal, look.tilt);
+  let wetness = clamp(particleWetness(index), 0.0, 1.0);
+  return Grains(distance, shadeGrains(material.color * look.tint, wetness, point, rough, direction));
+}
+
+fn decodeSrgb(color: vec3f) -> vec3f {
+  return select(pow((color + 0.055) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
+}
+
+// Paint, steel, rubber or glass, depending on how shiny it is.
+fn shadeModel(pixel: vec2i, point: vec3f, direction: vec3f) -> vec3f {
+  let look = textureLoad(modelColor, pixel, 0);
+  let normal = normalize(textureLoad(modelNormal, pixel, 0).xyz);
+  let albedo = decodeSrgb(look.rgb);
+  let shine = look.a;
+  let light = lightAt(point, normal);
+  let ambient = mix(vec3f(0.24, 0.22, 0.2), vec3f(0.46, 0.5, 0.56), normal.y * 0.5 + 0.5);
+  let lit = albedo * (ambient * light.sky + 0.8 * light.sun * SUN_COLOR);
+  let mirrored = reflect(direction, normal);
+  let edge = pow(1.0 - max(dot(normal, -direction), 0.0), 5.0);
+  let sky = mix(vec3f(0.2, 0.18, 0.16), vec3f(0.75, 0.85, 0.95), smoothstep(-0.2, 0.5, mirrored.y));
+  let glint = pow(max(dot(mirrored, normalize(SUN_DIRECTION)), 0.0), mix(12.0, 180.0, shine));
+  return lit + shine * (sky * (0.08 + 0.6 * edge) + 0.9 * glint * light.sun * SUN_COLOR);
 }
 
 fn encodeSrgb(linear: vec3f) -> vec3f {
@@ -188,6 +279,13 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let scene = traceScene(frame.cameraPosition, normalize(cameraRay(position.xy)));
   let grains = traceGrains(position.xy, scene.distance);
   var color = select(scene.color, vec4f(grains.color, 1.0), grains.distance < NO_HIT);
+  let pixel = vec2i(position.xy);
+  let ray = cameraRay(position.xy);
+  let model = textureLoad(modelDistance, pixel, 0).x * length(ray);
+  if (model > 0.0 && model < min(grains.distance, scene.distance)) {
+    let direction = normalize(ray);
+    color = vec4f(shadeModel(pixel, frame.cameraPosition + direction * model, direction), 1.0);
+  }
   color += frame.background * (1.0 - color.a);
   // The browser blends the canvas with the page in sRGB, so encode before premultiplying.
   return vec4f(encodeSrgb(color.rgb / max(color.a, 1e-4)) * color.a, color.a);
@@ -200,10 +298,18 @@ struct LayerOutput {
   @location(1) distance: f32,
 }
 
-// Only the grains, for another renderer to put into its own scene.
+// Only the grains and models, for another renderer to put into its own scene.
 @fragment
 fn layerMain(@builtin(position) position: vec4f) -> LayerOutput {
-  let grains = traceGrains(position.xy, NO_HIT);
+  let pixel = vec2i(position.xy);
+  let ray = cameraRay(position.xy);
+  let model = textureLoad(modelDistance, pixel, 0).x * length(ray);
+  let grains = traceGrains(position.xy, select(NO_HIT, model, model > 0.0));
+  if (model > 0.0 && model < grains.distance) {
+    let direction = normalize(ray);
+    let color = shadeModel(pixel, frame.cameraPosition + direction * model, direction);
+    return LayerOutput(vec4f(color, 1.0), model);
+  }
   if (grains.distance >= NO_HIT) {
     return LayerOutput(vec4f(0.0), 0.0);
   }

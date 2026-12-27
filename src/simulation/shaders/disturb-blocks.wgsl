@@ -3,6 +3,7 @@
 @group(0) @binding(0) var<uniform> params: SimulationParams;
 @group(0) @binding(1) var<storage, read_write> restlessness: array<atomic<u32>>;
 @group(0) @binding(2) var<storage, read> colliders: array<Collider, MAX_COLLIDERS>;
+@group(0) @binding(3) var<storage, read> attachments: array<Attachment, MAX_COLLIDERS>;
 
 fn isDisturbed(center: vec3f) -> bool {
   let reach = f32(BLOCK_SIZE);
@@ -19,7 +20,9 @@ fn isDisturbed(center: vec3f) -> bool {
     }
     let collider = loadCollider(i);
     let isMoving = collider.inverseMass > 0.0 || any(collider.velocity != vec3f(0.0)) ||
-      any(collider.angularVelocity != vec3f(0.0));
+      any(collider.angularVelocity != vec3f(0.0)) ||
+      // Sleeping grains push on nothing, which would read as no load.
+      attachments[i].measured == 1u;
     if (isMoving && colliderSurface(collider, center).distance < reach) {
       return true;
     }
@@ -35,10 +38,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let block = vec3u(id.x % count.x, (id.x / count.x) % count.y, id.x / (count.x * count.y));
   let center = (vec3f(block) + 0.5) * f32(BLOCK_SIZE);
-  if (isDisturbed(center)) {
-    atomicStore(&restlessness[id.x], params.sleepDelay);
-    return;
-  }
-  let left = atomicLoad(&restlessness[id.x]);
-  atomicStore(&restlessness[id.x], max(left, 1u) - 1u);
+  let left = atomicLoad(&restlessness[id.x]) & ~TOUCHED;
+  let touch = select(0u, TOUCHED, isDisturbed(center));
+  atomicStore(&restlessness[id.x], (max(left, 1u) - 1u) | touch);
 }

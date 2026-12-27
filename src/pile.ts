@@ -10,11 +10,7 @@ import {
   type TankSize,
 } from './simulation/config';
 import type { Emitter, EmitterFlow } from './simulation/emitter';
-import {
-  GranularSimulation,
-  type SharedSolver,
-  type SolverOptions,
-} from './simulation/granular-simulation';
+import { GranularSimulation, type SolverOptions } from './simulation/granular-simulation';
 import { MAX_MATERIALS, particleBytes } from './simulation/layouts';
 import {
   MATERIALS,
@@ -132,9 +128,9 @@ export class Pile {
     device: GPUDevice,
     config: SimulationConfig,
     gravity: Vec3,
-    coupling: Pick<SolverOptions, 'seepage' | 'erosionSpeed'> & { shared?: SharedSolver } = {},
+    coupling: Pick<SolverOptions, 'shared' | 'stepsPerWaterStep' | 'seepage' | 'erosionSpeed'> = {},
   ): GranularSimulation {
-    const { sleep, sleepSpeed, sortEvery, packParticles } = this.#performance;
+    const { sleep, sleepSpeed, activeLists, sortEvery, packParticles } = this.#performance;
     const seeds = seedLayers(this.layers, config.particleSpacing, createRandom(1), this.ground);
     this.#seeds = { seeds, strain: restingStrain(seeds, this.materials, config, gravity) };
 
@@ -156,6 +152,7 @@ export class Pile {
       dryingTime,
       sleep,
       sleepSpeed,
+      activeLists,
       sortEvery,
       packParticles,
       ...coupling,

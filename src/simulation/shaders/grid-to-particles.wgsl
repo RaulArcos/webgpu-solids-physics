@@ -12,6 +12,10 @@
 @group(0) @binding(7) var<uniform> materials: array<Material, MAX_MATERIALS>;
 // Checks left until each block falls asleep.
 @group(0) @binding(8) var<storage, read_write> restlessness: array<atomic<u32>>;
+@group(0) @binding(9) var<storage, read> activeGroups: array<u32>;
+
+// Without the list, all particles have their turn.
+override usesList: bool = false;
 
 const WALL_MARGIN = 0.001;
 const MAX_LOOSENESS = 0.7;
@@ -33,6 +37,12 @@ fn tensionLimit(material: Material, wetness: f32, bond: f32) -> f32 {
   let damp = mix(material.tension, material.dampTension, smoothstep(0.0, 0.3, wetness));
   return bond * damp * (1.0 - 0.85 * smoothstep(0.6, 1.0, wetness));
 }
+
+// Share of its resting density from which material under water counts as a bed. Its topmost grains
+// measure little, with nothing above them.
+const PACKED_BED = 0.2;
+// How many times faster than `sleepSpeed` such a bed may also move and still fall asleep.
+const ROCKING = 5.0;
 
 // Drucker-Prager plasticity after Klar et al. (2016). They need the singular values of the
 // deformation. Steps are small enough here to follow the strain tensor itself, which is cheaper.
@@ -136,15 +146,20 @@ fn groundAt(position: vec3f) -> f32 {
 }
 
 @compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= params.particleCount) {
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
+  var index = group.x;
+  if (usesList) {
+    index = activeGroups[index];
+  }
+  index = index * 64u + local;
+  if (index >= params.particleCount) {
     return;
   }
-  let block = blockOf(cellAt(particlePosition(id.x)));
+  let block = blockOf(cellAt(particlePosition(index)));
   if (blockStates[block] != AWAKE) {
     return;
   }
-  var particle = loadParticle(id.x);
+  var particle = loadParticle(index);
   let material = materials[particle.kind & 15u];
   let kernel = kernelAt(particle.position);
 
@@ -168,9 +183,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
   }
   affine *= 4.0;
-  if (length(velocity) > params.sleepSpeed && atomicLoad(&restlessness[block]) < params.sleepDelay) {
-    atomicStore(&restlessness[block], params.sleepDelay);
-  }
   let oldVelocity = particle.velocity;
   particle.velocity = velocity;
   particle.affineX = affine[0];
@@ -178,6 +190,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   particle.affineZ = affine[2];
   particle.density = mass / (PARTICLES_PER_CELL * material.density);
   let soaked = min(water, 1.0);
+  // Passing waves rock a bed under water without taking it anywhere. A flow that does wakes it up.
+  let isBed = particle.density > PACKED_BED;
+  let restingSpeed = params.sleepSpeed * select(1.0, 1.0 + ROCKING * soaked, isBed);
+  if (length(velocity) > restingSpeed) {
+    let restless = atomicLoad(&restlessness[block]);
+    if ((restless & ~TOUCHED) < params.sleepDelay) {
+      atomicStore(&restlessness[block], (restless & TOUCHED) | params.sleepDelay);
+    }
+  }
   particle.wetness = max(
     particle.wetness * (1.0 - params.drying),
     mix(particle.wetness, soaked, SOAKING),
@@ -199,5 +220,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   position.y = max(position.y, groundAt(position));
   particle.position = clamp(position, vec3f(WALL_MARGIN), vec3f(params.gridSize) - WALL_MARGIN);
-  storeParticle(id.x, particle);
+  storeParticle(index, particle);
 }

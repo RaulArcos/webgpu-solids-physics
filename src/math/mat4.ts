@@ -23,3 +23,16 @@ export function lookAt(eye: Vec3, target: Vec3): Mat4 {
     -dot(right, eye), -dot(up, eye), -dot(back, eye), 1,
   ];
 }
+
+/** Right-handed parallel projection of a square with sides of `2 * reach`, with depth from 0 to 1. */
+export function orthographic(reach: number, near: number, far: number): Mat4 {
+  const depth = 1 / (near - far);
+  return [1 / reach, 0, 0, 0, 0, 1 / reach, 0, 0, 0, 0, depth, 0, 0, 0, near * depth, 1];
+}
+
+export function multiplyMatrices(a: Mat4, b: Mat4): Mat4 {
+  return Array.from({ length: 16 }, (_, i) => {
+    const [row, column] = [i % 4, Math.floor(i / 4)];
+    return [0, 1, 2, 3].reduce((sum, k) => sum + a[row + 4 * k]! * b[k + 4 * column]!, 0);
+  });
+}

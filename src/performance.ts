@@ -25,6 +25,11 @@ export interface PerformanceOptions {
   sleep?: boolean;
   /** Speed in m/s below which material counts as resting. Higher falls asleep sooner. */
   sleepSpeed?: number;
+  /**
+   * With `sleep`: keeps lists of what is awake, so the solver does not even look at the rest. Costs
+   * a little when nearly everything moves.
+   */
+  activeLists?: boolean;
   /** Frames between sorting the particles in memory, which makes the solver faster. 0 for never. */
   sortEvery?: number;
   /** Stores particles in 80 bytes instead of 112. */
@@ -42,6 +47,11 @@ export interface PerformanceOptions {
    * is faster. Material that later piles up higher than it started squashes slightly.
    */
   stepHeight?: 'tank' | 'fill';
+  /**
+   * How little the material gives under a load. 1 is enough for piles that only carry themselves.
+   * Heavy machines need more, or they sink in. 4 takes twice as many steps as 1.
+   */
+  firmness?: number;
   /** Draws particles slightly ahead of the solver, so long steps still look smooth. */
   smoothMotion?: boolean;
   /** Smooths the surface at half the resolution. Grains and edges stay sharp. */
@@ -75,11 +85,13 @@ const DEFAULT_AUTO_RESOLUTION: Required<AutoResolution> = { targetFps: 50, minSc
 const QUALITY: ResolvedPerformance = {
   sleep: true,
   sleepSpeed: 0.01,
+  activeLists: true,
   sortEvery: 12,
   packParticles: true,
   cullHidden: true,
   stepMargin: DEFAULT_STEP_MARGIN,
   stepHeight: 'tank',
+  firmness: 1,
   smoothMotion: true,
   halfSurface: false,
   lightEvery: 1,

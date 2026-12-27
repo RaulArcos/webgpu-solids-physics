@@ -1,0 +1,30 @@
+<section class="controls operator">
+  <div class="gauges" aria-live="off">
+    <p>Bucket <output data-gauge="bucket">0 kg</output></p>
+    <p>Skip <output data-gauge="skip">0 kg</output></p>
+    <p>Hydraulics <meter data-gauge="effort" min="0" max="1" high="0.85" optimum="0"></meter></p>
+  </div>
+  <div class="levers">
+    <div role="group" aria-label="Arm" class="arm">
+      <button type="button" data-lever="boom+">Boom up<kbd>↑</kbd></button>
+      <button type="button" data-lever="boom-">Boom down<kbd>↓</kbd></button>
+      <button type="button" data-lever="stick-">Stick in<kbd>F</kbd></button>
+      <button type="button" data-lever="stick+">Stick out<kbd>R</kbd></button>
+      <button type="button" data-lever="bucket-">Curl<kbd>Q</kbd></button>
+      <button type="button" data-lever="bucket+">Dump<kbd>E</kbd></button>
+      <button type="button" data-lever="swing+">Swing left<kbd>←</kbd></button>
+      <button type="button" data-lever="swing-">Swing right<kbd>→</kbd></button>
+    </div>
+    <div role="group" aria-label="Tracks" class="tracks">
+      <button type="button" data-lever="drive+">Forward<kbd>W</kbd></button>
+      <button type="button" data-lever="drive-">Back<kbd>S</kbd></button>
+      <button type="button" data-lever="steer+">Turn left<kbd>A</kbd></button>
+      <button type="button" data-lever="steer-">Turn right<kbd>D</kbd></button>
+    </div>
+  </div>
+  <div class="choice">
+    <button type="button" data-autopilot aria-pressed="false">Show me a dig</button>
+    <button type="button" data-chase aria-pressed="false">Camera behind cab</button>
+  </div>
+  <p class="keys">Drag to look around, scroll to zoom. A gamepad works too.</p>
+</section>

@@ -24,10 +24,14 @@ export interface Running extends Watched {
 export interface Stage<T extends Running> {
   /** Particles to start with. Phones get fewer, and the panel can change it. */
   particles: number;
+  /** For demos that do not work with as few as phones usually get. */
+  phoneParticles?: number;
   performance?: PerformanceOptions;
   create: (canvas: HTMLCanvasElement, settings: Settings) => Promise<T>;
   /** Applies the settings that can change while it runs. */
   apply: (running: T, settings: Settings) => void;
+  /** Called after the panel put everything back to how it started. */
+  onReset?: () => void;
 }
 
 /** Runs something in the page's canvas, with the stats and settings panel on top. */
@@ -54,7 +58,7 @@ export async function runStage<T extends Running>(stage: Stage<T>): Promise<void
 
   const panel = new Panel(
     {
-      particles: startingParticles(stage.particles),
+      particles: startingParticles(stage.particles, stage.phoneParticles),
       gravity: 9.81,
       grain: 1,
       performance: {
@@ -64,7 +68,10 @@ export async function runStage<T extends Running>(stage: Stage<T>): Promise<void
       },
     },
     {
-      onRestart: () => running?.reset(),
+      onRestart: () => {
+        running?.reset();
+        stage.onReset?.();
+      },
       onChange: (settings, needsRestart) => {
         if (needsRestart) void restart();
         else if (running) stage.apply(running, settings);
@@ -76,19 +83,31 @@ export async function runStage<T extends Running>(stage: Stage<T>): Promise<void
 
 export interface Demo {
   particles: number;
+  /** For demos that do not work with as few as phones usually get. */
+  phoneParticles?: number;
   performance?: PerformanceOptions;
   /** Called for every new simulation, so each one gets its own colliders and emitters. */
-  options: () => SolidsOptions;
+  options: (settings: Settings) => SolidsOptions;
   onStart?: (solids: Solids) => void;
+  onReset?: () => void;
 }
 
-export function runDemo({ particles, performance, options, onStart }: Demo): Promise<void> {
+export function runDemo({
+  particles,
+  performance,
+  options,
+  onStart,
+  onReset,
+  phoneParticles,
+}: Demo): Promise<void> {
   return runStage<Solids>({
+    onReset,
     particles,
+    phoneParticles,
     performance,
     create: async (canvas, settings) => {
       const solids = await createSolids(canvas, {
-        ...options(),
+        ...options(settings),
         particles: settings.particles,
         performance: settings.performance,
         ...(isPhone && PHONE_OPTIONS),

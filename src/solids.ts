@@ -20,6 +20,7 @@ import {
 } from './pile';
 import { resolveAppearance, type AppearanceOptions } from './rendering/appearance';
 import { OrbitCamera, type CameraOptions } from './rendering/orbit-camera';
+import type { Model } from './rendering/model';
 import { SolidsRenderer } from './rendering/solids-renderer';
 import type { Collider } from './simulation/collider';
 import { createSimulationConfig, type TankSize } from './simulation/config';
@@ -36,6 +37,8 @@ export interface SolidsOptions extends PileOptions, DetailOptions {
   /** m/s² */
   gravity?: Vec3;
   colliders?: Collider[];
+  /** Things to draw that the material does not feel. */
+  models?: Model[];
   appearance?: AppearanceOptions;
   camera?: CameraOptions;
   interaction?: InteractionOptions;
@@ -71,6 +74,7 @@ export async function createSolids(
   const device = await requestDevice();
   try {
     const solids = await buildOnGpu(device, () => new Solids(device, canvas, options));
+    solids.show();
     if (options.autoplay ?? true) solids.play();
     return solids;
   } catch (error) {
@@ -83,8 +87,10 @@ export async function createSolids(
 export class Solids {
   /** Actual tank size, after rounding. */
   readonly tank: TankSize;
-  /** Solid objects in the tank. Add, remove or move them at any time. At most 16 are used. */
+  /** Solid objects in the tank. Add, remove or move them at any time. At most 32 are used. */
   readonly colliders: Collider[];
+  /** Triangle meshes to draw, for example over invisible colliders. At most 256. */
+  readonly models: Model[];
   /** Nozzles that pour material. Add, remove or change them at any time. */
   readonly emitters: SolidsEmitter[];
   readonly camera: OrbitCamera;
@@ -126,6 +132,7 @@ export class Solids {
       gravity,
       maxFill: draft.maxFill,
       stepMargin: performance.stepMargin,
+      firmness: performance.firmness,
       stepHeight: performance.stepHeight === 'fill' && draft.height > 0 ? draft.height : undefined,
     });
     this.#appearance = options.appearance ?? {};
@@ -151,6 +158,7 @@ export class Solids {
       Math.min(Math.max(devicePixelRatio, PIXEL_RATIO_RANGE[0]), PIXEL_RATIO_RANGE[1]);
     this.tank = config.tank;
     this.colliders = options.colliders ?? [];
+    this.models = options.models ?? [];
     this.emitters = options.emitters ?? [];
 
     const { width, height, depth } = config.tank;
@@ -187,7 +195,14 @@ export class Solids {
 
     this.#loop = new FrameLoop(canvas, (elapsed) => this.#advance(elapsed));
     this.#resizeObserver = new ResizeObserver(() => this.#resize());
-    this.#resizeObserver.observe(canvas);
+  }
+
+  /**
+   * Draws from now on. Before all shaders have compiled, that would hold up the page.
+   * @internal
+   */
+  show(): void {
+    this.#resizeObserver.observe(this.#canvas);
   }
 
   get gravity(): Vec3 {
@@ -242,7 +257,7 @@ export class Solids {
   /** Puts everything back to how it started. */
   reset(): void {
     this.#simulation.clear();
-    this.#simulation.colliders?.reset();
+    this.#simulation.colliders.reset();
     this.#pile.pour(this.#simulation);
   }
 
@@ -282,11 +297,11 @@ export class Solids {
 
     this.#submit((encoder) => {
       this.#simulation.step(encoder, substeps, this.#timings);
-      this.#simulation.colliders?.recordRead(encoder);
+      this.#simulation.colliders.recordRead(encoder);
       this.#render(encoder);
       this.#timings?.record(encoder);
     });
-    this.#simulation.colliders?.finishRead();
+    this.#simulation.colliders.finishRead();
     this.#timings?.finish();
   }
 
@@ -307,7 +322,8 @@ export class Solids {
 
   #render(encoder: GPUCommandEncoder): void {
     const { width, height } = this.#canvas;
-    this.#renderer.setColliders(this.#simulation.colliders?.slots ?? []);
+    this.#renderer.setColliders(this.#simulation.colliders.slots);
+    this.#renderer.setModels(this.models);
     this.#renderer.render(
       encoder,
       this.camera.frame(width / height),

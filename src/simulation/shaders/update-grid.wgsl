@@ -8,6 +8,12 @@
 @group(0) @binding(4) var<storage, read_write> reactions: array<Reaction, MAX_COLLIDERS>;
 @group(0) @binding(5) var<storage, read> blockStates: array<u32>;
 @group(0) @binding(6) var<storage, read> ground: array<vec2f>;
+// All zero for solids without anything special.
+@group(0) @binding(7) var<storage, read> attachments: array<Attachment, MAX_COLLIDERS>;
+@group(0) @binding(8) var<storage, read> activeBlocks: array<u32>;
+
+// Without it, all blocks have their turn.
+override usesList: bool = false;
 
 // Cells per substep. Only reached by stray grains and very fast colliders.
 const MAX_SPEED = 0.9;
@@ -46,25 +52,40 @@ fn collideWithSolids(velocity: vec3f, position: vec3f, mass: f32) -> vec3f {
     if (surface.distance >= 0.0) {
       continue;
     }
-    let relative = result - colliderVelocityAt(collider, position);
+    let relative = result - colliderVelocityAt(collider, position) -
+      beltVelocity(attachments[i].belt, collider.rotation, surface.normal);
     let approach = min(dot(relative, surface.normal), 0.0);
     let along = relative - surface.normal * dot(relative, surface.normal);
-    let grip = min(params.colliderFriction * -approach / max(length(along), 1e-9), 1.0);
+    let ownFriction = attachments[i].friction;
+    let friction = select(params.colliderFriction, ownFriction, ownFriction > 0.0);
+    let grip = min(friction * -approach / max(length(along), 1e-9), 1.0);
     let push = -surface.normal * approach - along * grip;
     result += push;
-    if (collider.inverseMass > 0.0) {
+    if (collider.inverseMass > 0.0 || attachments[i].measured == 1u) {
       react(i, position - collider.center, -push * mass);
     }
   }
   return result;
 }
 
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-  let index = id.x;
-  if (index >= arrayLength(&grid)) {
+// One workgroup for each block of 4³ cells.
+@compute @workgroup_size(4, 4, 4)
+fn main(
+  @builtin(workgroup_id) group: vec3u,
+  @builtin(local_invocation_id) local: vec3u,
+) {
+  var block = group.x;
+  if (usesList) {
+    block = activeBlocks[block];
+  }
+  let size = params.gridSize;
+  let blocks = params.blockCount;
+  let corner = vec3u(block % blocks.x, (block / blocks.x) % blocks.y, block / (blocks.x * blocks.y));
+  let cell = corner * BLOCK_SIZE + local;
+  if (any(cell >= size)) {
     return;
   }
+  let index = cellIndex(cell);
   // Reading also empties the accumulator for the next substep. Do it before any early return.
   var mass = fromFixed(atomicExchange(&accumulator[index].mass, 0));
   let momentum = vec3f(
@@ -72,9 +93,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     fromFixed(atomicExchange(&accumulator[index].momentumY, 0)),
     fromFixed(atomicExchange(&accumulator[index].momentumZ, 0)),
   );
-  let size = params.gridSize;
-  let cell = vec3u(index % size.x, (index / size.x) % size.y, index / (size.x * size.y));
-  let state = blockStates[blockOf(cell)];
+  let state = blockStates[block];
   if (state == ASLEEP) {
     // Nothing arrived, but the resting mass is still there.
     grid[index] = vec4f(0.0, 0.0, 0.0, grid[index].w);

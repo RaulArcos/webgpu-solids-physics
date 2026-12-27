@@ -3,6 +3,7 @@
 @group(0) @binding(0) var<uniform> params: SimulationParams;
 @group(0) @binding(1) var<storage, read> restlessness: array<u32>;
 @group(0) @binding(2) var<storage, read_write> blockStates: array<u32>;
+@group(0) @binding(3) var<storage, read_write> listing: Listing;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -20,14 +21,22 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if (params.isLooped == 1) {
           other.x = (other.x + count.x) % count.x;
         }
-        if (any(other < vec3i(0)) || any(other >= count) ||
-          restlessness[blockIndex(vec3u(other))] == 0u) {
+        if (any(other < vec3i(0)) || any(other >= count)) {
           continue;
         }
+        let restless = restlessness[blockIndex(vec3u(other))];
         let distance = max(abs(x), max(abs(y), abs(z)));
-        state = max(state, select(BORDER, AWAKE, distance <= 1));
+        if ((restless & ~TOUCHED) != 0u) {
+          state = max(state, select(BORDER, AWAKE, distance <= 1));
+        } else if (restless != 0u && distance <= 1) {
+          // Something rests on it. Those around it only have to move once its grains do.
+          state = max(state, select(BORDER, AWAKE, distance == 0));
+        }
       }
     }
   }
-  blockStates[id.x] = state;
+  if (blockStates[id.x] != state) {
+    blockStates[id.x] = state;
+    atomicStore(&listing.changed, 1u);
+  }
 }

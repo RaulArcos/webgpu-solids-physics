@@ -1,0 +1,75 @@
+.operator {
+  width: 340px;
+}
+
+.operator p {
+  margin: 0;
+}
+
+.gauges {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.gauges p {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.gauges output {
+  font-variant-numeric: tabular-nums;
+}
+
+.gauges meter {
+  width: 55%;
+}
+
+.levers > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.levers button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 8px;
+  touch-action: none;
+  user-select: none;
+}
+
+.levers button:active,
+.levers button.held {
+  background: var(--line);
+}
+
+.levers kbd {
+  color: var(--muted);
+  font: inherit;
+}
+
+@media (max-width: 600px) {
+  .operator {
+    width: auto;
+  }
+
+  .levers > div {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+
+  .levers button {
+    justify-content: center;
+    min-height: 40px;
+    padding: 2px;
+    font-size: 0.6875rem;
+  }
+
+  .levers kbd {
+    display: none;
+  }
+}

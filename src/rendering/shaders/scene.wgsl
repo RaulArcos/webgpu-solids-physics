@@ -60,12 +60,31 @@ fn intersectCollider(collider: Collider, origin: vec3f, direction: vec3f) -> f32
 fn colliderShade(origin: vec3f) -> f32 {
   let sun = normalize(SUN_DIRECTION);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (colliders[i].shape != SHAPE_NONE &&
+    if (colliders[i].shape != SHAPE_NONE && colliderColors[i].a == 0.0 &&
       intersectCollider(worldCollider(i), origin, sun) < NO_HIT) {
       return 0.0;
     }
   }
   return 1.0;
+}
+
+// Share of the sun that gets past the models.
+fn modelShade(point: vec3f, normal: vec3f) -> f32 {
+  if (shadowFrame.pixel == 0.0) {
+    return 1.0;
+  }
+  let place = shadowFrame.projection * vec4f(point + normal * 2.5 * shadowFrame.pixel, 1.0);
+  if (any(abs(place.xyz - vec3f(0.0, 0.0, 0.5)) > vec3f(0.99, 0.99, 0.5))) {
+    return 1.0;
+  }
+  let uv = place.xy * vec2f(0.5, -0.5) + 0.5;
+  let texel = 1.4 / vec2f(textureDimensions(modelShadows));
+  var open = 0.0;
+  for (var i = 0; i < 9; i++) {
+    let offset = vec2f(f32(i % 3) - 1.0, f32(i / 3) - 1.0) * texel;
+    open += textureSampleCompareLevel(modelShadows, shadowSampler, uv + offset, place.z - 0.0008);
+  }
+  return open / 9.0;
 }
 
 struct Light {
@@ -89,6 +108,7 @@ fn lightAt(point: vec3f, normal: vec3f) -> Light {
   }
   if (sun > 0.0) {
     sun *= colliderShade(point + normal * frame.cellSize * 0.05);
+    sun *= modelShade(point, normal);
   }
   return Light(sun, sky);
 }
@@ -139,7 +159,7 @@ fn traceScene(origin: vec3f, direction: vec3f) -> SceneHit {
   let entry = origin + direction * start;
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
     let collider = worldCollider(i);
-    if (collider.shape == SHAPE_NONE) {
+    if (collider.shape == SHAPE_NONE || colliderColors[i].a > 0.0) {
       continue;
     }
     let isCut = tank.near > 0.0 && colliderSurface(collider, entry).distance < 0.0;

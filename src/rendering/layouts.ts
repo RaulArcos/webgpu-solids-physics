@@ -25,4 +25,6 @@ export const FrameLayout = defineStruct('Frame', {
   /** Alpha is 0 for a transparent canvas. */
   background: 'vec4f',
   resolution: 'vec2f',
+  /** m/s in one cell per substep. */
+  speedUnit: 'f32',
 });

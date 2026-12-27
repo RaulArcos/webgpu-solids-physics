@@ -9,10 +9,13 @@
 // Set per pipeline: (1, 0) for the horizontal pass, (0, 1) for the vertical one.
 override directionX: i32;
 override directionY: i32;
+// The first round is wide and skips pixels. The second one is not, and removes the pattern that leaves.
+override skipsPixels: bool;
 
-const MAX_RADIUS_PIXELS = 24.0;
+const MOST_SAMPLES = 14.0;
+const MAX_RADIUS_PIXELS = 120.0;
 // In particle radii.
-const BLUR_RADIUS = 2.4;
+const BLUR_RADIUS = 3.6;
 const DEPTH_RANGE = 4.0;
 const CLAMP_OFFSET = 1.0;
 // Steepest surface to smooth, as depth over screen distance. Pairs steeper than this are separate
@@ -31,15 +34,19 @@ fn fragmentMain(@builtin(position) pixel: vec4f) -> @location(0) f32 {
   let size = vec2i(textureDimensions(source));
   let pixelsPerMetre = 0.5 * f32(size.y) * frame.projection[1].y / depth;
   let blurPixels = BLUR_RADIUS * frame.particleRadius * pixelsPerMetre;
-  let radius = i32(clamp(blurPixels, 1.0, MAX_RADIUS_PIXELS));
-  let falloff = 2.0 / f32(radius * radius);
+  let radius = clamp(blurPixels, 1.0, MAX_RADIUS_PIXELS);
+  let samples = min(floor(radius), MOST_SAMPLES);
+  let stride = select(1.0, radius / samples, skipsPixels);
+  let reach = samples * stride;
+  let falloff = 2.0 / (reach * reach);
   let range = DEPTH_RANGE * frame.particleRadius;
 
   var total = depth;
   var totalWeight = 1.0;
-  for (var i = 1; i <= radius; i++) {
-    let offset = vec2i(directionX, directionY) * i;
-    let gaussian = exp(-f32(i * i) * falloff);
+  for (var i = 1; i <= i32(samples); i++) {
+    let away = round(f32(i) * stride);
+    let offset = vec2i(directionX, directionY) * i32(away);
+    let gaussian = exp(-away * away * falloff);
     // Samples count in opposite pairs. On a slope their average equals the centre, so only real
     // bumps and edges trigger the range checks below.
     let a = center - offset;
@@ -52,7 +59,7 @@ fn fragmentMain(@builtin(position) pixel: vec4f) -> @location(0) f32 {
     if (depthA == 0.0 || depthB == 0.0) {
       break;
     }
-    let maxDifference = MAX_SLOPE * 2.0 * f32(i) / pixelsPerMetre + frame.particleRadius;
+    let maxDifference = MAX_SLOPE * 2.0 * away / pixelsPerMetre + frame.particleRadius;
     let average = 0.5 * (depthA + depthB);
     if (average < depth - range || abs(depthA - depthB) > maxDifference) {
       continue;

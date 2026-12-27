@@ -4,6 +4,9 @@
 @group(0) @binding(1) var<storage, read_write> colliders: array<Collider, MAX_COLLIDERS>;
 @group(0) @binding(2) var<storage, read_write> reactions: array<Reaction, MAX_COLLIDERS>;
 
+// Those from here on are moved by someone else.
+override ownSlots: u32 = MAX_COLLIDERS;
+
 const BOUNCE = 0.2;
 // Share of the spin kept per substep. Removes the last bit of jitter at rest.
 const SPIN_KEPT = 0.9995;
@@ -22,23 +25,6 @@ fn ballastTorque(collider: Collider) -> vec3f {
   }
   let keel = rotate(collider.rotation, collider.extent * -vec3f(BALLAST_AFT, BALLAST_DEPTH, 0.0));
   return cross(keel, params.gravity / collider.inverseMass);
-}
-
-// Reading also empties them for the next substep.
-fn takeForce(index: u32) -> vec3f {
-  return vec3f(vec3i(
-    atomicExchange(&reactions[index].force[0], 0),
-    atomicExchange(&reactions[index].force[1], 0),
-    atomicExchange(&reactions[index].force[2], 0),
-  )) / REACTION_SCALE;
-}
-
-fn takeTorque(index: u32) -> vec3f {
-  return vec3f(vec3i(
-    atomicExchange(&reactions[index].torque[0], 0),
-    atomicExchange(&reactions[index].torque[1], 0),
-    atomicExchange(&reactions[index].torque[2], 0),
-  )) / REACTION_SCALE;
 }
 
 // Half the size of the axis-aligned box around the rotated solid.
@@ -62,6 +48,9 @@ fn turn(rotation: vec4f, spin: vec3f) -> vec4f {
 @compute @workgroup_size(MAX_COLLIDERS)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let index = id.x;
+  if (index >= ownSlots) {
+    return;
+  }
   var collider = loadCollider(index);
   if (collider.shape == SHAPE_NONE || collider.inverseMass == 0.0) {
     return;

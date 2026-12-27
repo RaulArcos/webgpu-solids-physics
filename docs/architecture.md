@@ -31,7 +31,7 @@ The solver uses cells, substeps, and the mass of one particle of water. `simulat
    1. **`particles-to-grid.wgsl`**: each particle adds mass, momentum and internal forces to the 27 nodes around it.
    2. **`update-grid.wgsl`**: gravity, stirring, colliders and friction with them.
    3. **`couple-water.wgsl`**, only with water: buoyancy and drag between the two grids.
-   4. **`move-colliders.wgsl`**: loose solids take the momentum they were given.
+   4. **`move-colliders.wgsl`** and **`move-bodies.wgsl`**: loose solids and machines take the momentum they were given.
    5. **`grid-to-particles.wgsl`**: particles move, and their strain is brought back to what friction and cohesion can hold.
    6. **`sleep-blocks.wgsl`**, every few substeps: decides which blocks of 4³ cells rest.
 
@@ -52,11 +52,24 @@ Each particle carries the elastic strain of the material around it. Friction lim
 
 A block is awake, on the border of an awake one, or asleep. Border particles still add their mass and forces to the grid, so the awake ones have something to stand on. Sleeping particles do nothing at all. A block falls asleep when no particle in it has moved for a while.
 
+`active-work.ts` lists the blocks, and the groups of 64 particles, that are not asleep, and the solver runs only those. The lists are made again when a block changes state or particles are sorted or added. Particles are listed in whole groups to keep their order in memory.
+
 What wakes a block: a moving particle nearby, a collider that moves or is loose, stirring, new particles, fast water, a change of gravity, and `reset`.
 
 ## Focus
 
 With `focus`, everything below the loose layer is a height field, the ground. The solver holds grid nodes in it still, and the renderer traces it as a surface with the texture of the material. It is worked out once, at the start.
+
+## Machines
+
+A `Body` is a set of colliders that move as one. `body.ts` adds up their mass and inertia. The body itself moves on the GPU, every substep, because grains push it at that pace.
+
+- What a collider has in common with the water engine stays in `ColliderLayout`. Everything else, such as the body it belongs to, its belt and its load, is in a second buffer, `AttachmentLayout`.
+- Parts that are moved by hand, such as an arm, glide to their new place over the substeps of a frame.
+- The ground below the loose layer is not made of particles, so `move-bodies.wgsl` solves contacts with it.
+- `take-reaction.wgsl` reads the momentum that grid nodes gave to each collider. The average over 50 ms goes back to the page as `load`. Grains near a measured collider stay awake, because sleeping ones push on nothing.
+- **Walls need two grid cells.** A node inside a solid is pushed out through the nearest face. In a thin wall that can be the wrong one, and then nothing holds the grains. The `bucket` shape knows its inside, so it gets by with one and a half.
+- Hydraulics are up to the page. `demos/excavator/excavator.ts` works out the torque at each hinge from `load`, and slows the joint down as it nears the limit.
 
 ## Water
 
@@ -65,15 +78,19 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - Water in a bed is slowed by drag that depends on how packed the grains are. A full bed lets it through at `seepage`, and a few loose grains hardly slow it.
 - The water solver measures its density on the grid. `couple-water.wgsl` tells it that there is less room where there are grains. This makes the level rise and keeps water from disappearing into the bed.
 - A sleeping bed is a fixed, porous obstacle.
+- The grains can take several substeps in one of the water. `borrow-colliders.wgsl` copies the water's colliders before each of them and moves them along in between. A `hollow` box becomes a container there, which only the grains know.
+- What the grains do to those colliders is added up and handed back, and also read back for `loadOn`.
+- Shaders of the layer compile while the water waits for `ready`.
 - `SolidsRenderer` draws only the grains, as an image with distances. The water engine refracts, tints and lights it.
 
 ## One image
 
 1. **Cull**: a compute pass lists the particles that are not buried.
 2. **Light map**: height from above, then shadows and sky light. Every `lightEvery` frames.
-3. **Grains**: spheres with a grain texture that is fixed to each particle. Keeps depth, color and wetness.
-4. **Smoothing**: melts the spheres into one surface, optionally at half resolution.
-5. **Composite**: rebuilds the normal, lights the grains, and traces the ground, floor and colliders.
+3. **Grains**: finds the particle in front at each pixel, and its depth. Edges are frayed, and loose particles are drawn as a few broken grains.
+4. **Smoothing**: melts the spheres into one surface, optionally at half resolution. A wide round that skips pixels, then a fine one that hides the skipping.
+5. **Models**, if there are any: triangles with their own depth, and a shadow map.
+6. **Composite**: rebuilds the normal, adds the pattern of the material (`grain-look.wgsl`), lights the grains, and traces the ground, floor and colliders, and picks whatever is in front.
 
 ## Where to add things
 
@@ -89,9 +106,13 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 - One grain on screen is not one grain in the solver. A particle stands for a clump about half a grid cell wide, and layers thinner than two cells are unreliable. That also limits how fine a channel water can cut.
 - Material is slightly springy, because real stiffness would need far smaller steps.
-- Loose colliders pass through each other.
+- Loose colliders and bodies pass through each other. The excavator checks its own arm against the skip.
+- Moving an arm does not push the machine back, only what the arm touches does.
+- Heavy loads sink in too far, because the solver's ground is softer than real ground. `firmness` helps, but costs steps.
 - `focus` does not follow the action. What starts as ground stays ground.
 - There is no dust. The first optimization of the water engine, about foam, has no counterpart here except sleeping.
 - With water, muddy water is not tinted, and wet grains behind other grains are not refracted.
-- The outline of a heap looks beaded up close, because edges are drawn from single particles.
-- The first visit to a page with water takes a while on Windows, because the shaders have to be compiled: 9 seconds on the laptop used for the table in the README. After that the browser remembers them.
+- The outline of a heap is still a little bumpy up close, because edges are drawn from single particles.
+- The pattern stays in place under resting material and moves along with moving material. It blends between the two as material starts or stops.
+- The first visit to a page with water takes a while on Windows, because the shaders have to be compiled: 5 to 6 seconds for `demos/coast` on the laptop used for the table in the README. After that the browser remembers them. `gpu/pipeline.ts` compiles them side by side. Calling a long function in several places of a shader makes it much worse, because compilers paste it in every time.
+- `load` and positions of solids reach the page a few frames late. Springs that use them, like the moorings in `demos/coast/barge.ts`, have to get softer when frames take long.

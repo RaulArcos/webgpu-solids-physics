@@ -7,6 +7,6 @@
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x < params.particleCount) {
-    atomicAdd(&counts[cellIndex(cellAt(particlePosition(id.x)))], 1u);
+    atomicAdd(&counts[sortKey(cellAt(particlePosition(id.x)))], 1u);
   }
 }

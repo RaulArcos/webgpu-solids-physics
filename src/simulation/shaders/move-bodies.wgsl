@@ -1,0 +1,235 @@
+// Step 3b of 4: machines made of several solids. All forces on the parts add up on the body. It
+// moves, stands on the solid ground, and takes its parts along.
+
+@group(0) @binding(0) var<uniform> params: SimulationParams;
+@group(0) @binding(1) var<storage, read_write> colliders: array<Collider, MAX_COLLIDERS>;
+@group(0) @binding(2) var<storage, read_write> reactions: array<Reaction, MAX_COLLIDERS>;
+@group(0) @binding(3) var<storage, read_write> attachments: array<Attachment, MAX_COLLIDERS>;
+@group(0) @binding(4) var<storage, read_write> bodies: array<Body, MAX_BODIES>;
+@group(0) @binding(5) var<storage, read> ground: array<vec2f>;
+
+// Seconds over which the loads that are read back are averaged.
+const LOAD_SECONDS = 0.05;
+const CONTACT_ROUNDS = 3;
+// Share per substep of an overlap with the ground that is pushed out, and the most of it in cells.
+const PUSH_OUT = 0.1;
+const MAX_PUSH_OUT = 0.03;
+const GROUND_FRICTION = 0.8;
+// Cells and radians per substep.
+const MAX_BODY_SPEED = 0.4;
+const MAX_BODY_SPIN = 0.05;
+
+// Motion of the body, at its centre of mass.
+var<private> center: vec3f;
+var<private> velocity: vec3f;
+var<private> spin: vec3f;
+var<private> orientation: vec4f;
+// Speeds that each part has within the body, in world directions.
+var<private> partVelocity: array<vec3f, MAX_COLLIDERS>;
+var<private> partSpin: array<vec3f, MAX_COLLIDERS>;
+var<private> forces: array<vec3f, MAX_COLLIDERS>;
+var<private> torques: array<vec3f, MAX_COLLIDERS>;
+
+fn multiply(a: vec4f, b: vec4f) -> vec4f {
+  return vec4f(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
+}
+
+fn turn(rotation: vec4f, by: vec3f) -> vec4f {
+  return normalize(rotation + 0.5 * multiply(vec4f(by, 0.0), rotation));
+}
+
+fn applyInverseInertia(body: u32, torque: vec3f) -> vec3f {
+  let own = unrotate(orientation, torque);
+  return rotate(orientation, bodies[body].inverseInertia * own);
+}
+
+fn groundAt(position: vec3f) -> f32 {
+  let last = vec2f(params.gridSize.xz) - 1.0;
+  let p = clamp(position.xz - 0.5, vec2f(0.0), last);
+  let low = vec2u(p);
+  let high = min(low + 1u, vec2u(last));
+  let f = p - vec2f(low);
+  let width = params.gridSize.x;
+  return mix(
+    mix(ground[low.x + width * low.y].x, ground[high.x + width * low.y].x, f.x),
+    mix(ground[low.x + width * high.y].x, ground[high.x + width * high.y].x, f.x),
+    f.y,
+  );
+}
+
+fn groundNormal(point: vec3f) -> vec3f {
+  var rise = vec2f(0.0);
+  for (var side = 0u; side < 4u; side++) {
+    let axis = side / 2u;
+    let sign = select(-1.0, 1.0, (side & 1u) == 0u);
+    var step = vec3f(0.0);
+    step[axis * 2u] = sign;
+    rise[axis] += sign * groundAt(point - step);
+  }
+  return normalize(vec3f(rise.x, 2.0, rise.y));
+}
+
+// Stops one point of a part at a surface that does not move, with friction.
+fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
+  if (depth <= 0.0) {
+    return;
+  }
+  let arm = point - center;
+  let partCenter = colliders[part].center;
+  let surface = beltVelocity(attachments[part].belt, colliders[part].rotation, -normal);
+  let moving = velocity + cross(spin, arm) + partVelocity[part] +
+    cross(partSpin[part], point - partCenter) + surface;
+  let inverseMass = bodies[body].inverseMass;
+
+  let across = cross(arm, normal);
+  let give = inverseMass + dot(across, applyInverseInertia(body, across));
+  let wanted = min(depth * PUSH_OUT, MAX_PUSH_OUT);
+  let push = max(wanted - dot(moving, normal), 0.0) / give;
+  var impulse = normal * push;
+
+  let along = moving - normal * dot(moving, normal);
+  let speed = length(along);
+  if (speed > 1e-7) {
+    let direction = along / speed;
+    let lever = cross(arm, direction);
+    let giveAlong = inverseMass + dot(lever, applyInverseInertia(body, lever));
+    impulse -= direction * min(speed / giveAlong, GROUND_FRICTION * push);
+  }
+  velocity += impulse * inverseMass;
+  spin += applyInverseInertia(body, cross(arm, impulse));
+  forces[part] += impulse;
+  torques[part] += cross(point - partCenter, impulse);
+}
+
+// The solid ground below the grains, and the walls of the tank.
+fn standOnGround(body: u32, part: u32) {
+  let middle = colliders[part].center;
+  let radius = colliders[part].radius;
+  let size = vec3f(params.gridSize);
+  let isNearWall = any(middle.xz - radius < vec2f(0.0)) || any(middle.xz + radius > size.xz);
+  // Slopes can be higher next to the middle than below it.
+  if (!isNearWall && middle.y - 2.5 * radius > groundAt(middle)) {
+    return;
+  }
+  var extent = colliders[part].extent;
+  if (colliders[part].shape == SHAPE_TRACK) {
+    // Where its flat part ends.
+    extent.x -= 0.8 * extent.y;
+  }
+  for (var corner = 0u; corner < 8u; corner++) {
+    let side = vec3f(vec3u(corner & 1u, (corner >> 1u) & 1u, corner >> 2u)) * 2.0 - 1.0;
+    let point = middle + rotate(colliders[part].rotation, side * extent);
+    // First the ground, then the four walls. One call for all of them, because compilers paste the
+    // function in at every call, and some then take many seconds.
+    for (var surface = 0u; surface < select(1u, 5u, isNearWall); surface++) {
+      var normal = vec3f(0.0);
+      var depth = 0.0;
+      if (surface == 0u) {
+        let height = groundAt(point);
+        if (point.y >= height) {
+          continue;
+        }
+        normal = groundNormal(point);
+        depth = (height - point.y) * normal.y;
+      } else {
+        let axis = ((surface - 1u) / 2u) * 2u;
+        let isLow = (surface & 1u) == 1u;
+        normal[axis] = select(-1.0, 1.0, isLow);
+        depth = select(point[axis] - size[axis], -point[axis], isLow);
+      }
+      stopAt(body, part, point, normal, depth);
+    }
+  }
+}
+
+// Moves a part towards where it should be. Without a frame of catching up at the end, a late frame
+// would make it jump.
+fn advancePart(index: u32) {
+  let offset = attachments[index].offset - attachments[index].heldOffset;
+  let distance = length(offset);
+  let moved = min(max(attachments[index].moveRate, 0.2 * distance), distance);
+  let step = select(vec3f(0.0), offset / max(distance, 1e-9) * moved, distance > 1e-6);
+
+  let held = attachments[index].heldRotation;
+  var difference = multiply(attachments[index].rotation, vec4f(-held.xyz, held.w));
+  difference *= select(-1.0, 1.0, difference.w >= 0.0);
+  let sine = length(difference.xyz);
+  let angle = 2.0 * atan2(sine, difference.w);
+  let turned = min(max(attachments[index].turnRate, 0.2 * angle), angle);
+  let around = select(vec3f(0.0), difference.xyz / max(sine, 1e-9) * turned, angle > 1e-6);
+
+  attachments[index].heldOffset += step;
+  attachments[index].heldRotation = turn(held, around);
+  partVelocity[index] = rotate(orientation, step);
+  partSpin[index] = rotate(orientation, around);
+}
+
+fn moveBody(body: u32) {
+  let massOffset = bodies[body].centerOfMass;
+  orientation = bodies[body].rotation;
+  center = bodies[body].position + rotate(orientation, massOffset);
+  velocity = bodies[body].velocity;
+  spin = bodies[body].spin;
+
+  var force = bodies[body].push;
+  var torque = bodies[body].twist;
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (attachments[i].body == body + 1u) {
+      force += forces[i];
+      torque += torques[i] + cross(colliders[i].center - center, forces[i]);
+      advancePart(i);
+    }
+  }
+  velocity += force * bodies[body].inverseMass + params.gravity;
+  spin += applyInverseInertia(body, torque);
+
+  for (var round = 0; round < CONTACT_ROUNDS; round++) {
+    for (var i = 0u; i < MAX_COLLIDERS; i++) {
+      if (attachments[i].body == body + 1u) {
+        standOnGround(body, i);
+      }
+    }
+  }
+  velocity *= min(1.0, MAX_BODY_SPEED / max(length(velocity), 1e-9));
+  spin *= min(1.0, MAX_BODY_SPIN / max(length(spin), 1e-9));
+
+  center += velocity;
+  orientation = turn(orientation, spin);
+  let position = center - rotate(orientation, massOffset);
+  bodies[body].position = position;
+  bodies[body].rotation = orientation;
+  bodies[body].velocity = velocity;
+  bodies[body].spin = spin;
+
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (attachments[i].body == body + 1u) {
+      let place = position + rotate(orientation, attachments[i].heldOffset);
+      colliders[i].center = place;
+      colliders[i].rotation = multiply(orientation, attachments[i].heldRotation);
+      colliders[i].velocity = velocity + cross(spin, place - center) + partVelocity[i];
+      colliders[i].angularVelocity = spin + partSpin[i];
+    }
+  }
+}
+
+@compute @workgroup_size(1)
+fn main() {
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (attachments[i].measured == 1u) {
+      forces[i] = takeForce(i);
+      torques[i] = takeTorque(i) * colliders[i].radius;
+    }
+  }
+  for (var body = 0u; body < MAX_BODIES; body++) {
+    if (bodies[body].inverseMass > 0.0) {
+      moveBody(body);
+    }
+  }
+  let share = 1.0 - exp(-params.timeStep / LOAD_SECONDS);
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (attachments[i].measured == 1u) {
+      attachments[i].force += (forces[i] - attachments[i].force) * share;
+      attachments[i].torque += (torques[i] - attachments[i].torque) * share;
+    }
+  }
+}

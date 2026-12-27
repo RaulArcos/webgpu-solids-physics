@@ -20,3 +20,11 @@ fn blockIndex(block: vec3u) -> u32 {
 fn blockOf(cell: vec3u) -> u32 {
   return blockIndex(cell / BLOCK_SIZE);
 }
+
+// Orders cells block by block. Particles that are next to each other in memory then mostly share
+// a block, and sleep and wake up together.
+fn sortKey(cell: vec3u) -> u32 {
+  let local = cell % BLOCK_SIZE;
+  return blockOf(cell) * BLOCK_SIZE * BLOCK_SIZE * BLOCK_SIZE +
+    local.x + BLOCK_SIZE * (local.y + BLOCK_SIZE * local.z);
+}

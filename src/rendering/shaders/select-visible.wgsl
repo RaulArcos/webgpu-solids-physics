@@ -1,4 +1,4 @@
-// Lists the particles worth drawing. Those with full cells all around them cannot be seen.
+// Lists the particles worth drawing. Those behind full cells cannot be seen.
 
 @group(0) @binding(0) var<uniform> params: SimulationParams;
 @group(0) @binding(1) var<storage, read> particles: array<StoredParticle>;
@@ -7,6 +7,7 @@
 @group(0) @binding(4) var<storage, read_write> visible: array<u32>;
 // Arguments of an indirect draw. The second one is the number of instances.
 @group(0) @binding(5) var<storage, read_write> draw: array<atomic<u32>, 4>;
+@group(0) @binding(6) var<uniform> frame: Frame;
 
 override hidesBuried: bool = true;
 
@@ -28,14 +29,11 @@ fn isFull(cell: vec3i) -> bool {
 
 fn isBuried(position: vec3f) -> bool {
   let cell = vec3i(cellAt(position));
-  for (var axis = 0; axis < 3; axis++) {
-    var step = vec3i(0);
-    step[axis] = 1;
-    if (!isFull(cell + step) || !isFull(cell - step)) {
-      return false;
-    }
-  }
-  return true;
+  // Only the sides that face the camera matter. The light map also looks at it from above.
+  let camera = (frame.cameraPosition - frame.tankMin) / frame.cellSize;
+  let towards = vec3i(select(vec3f(-1.0), vec3f(1.0), camera > vec3f(cell) + 0.5));
+  return isFull(cell + vec3i(0, 1, 0)) && isFull(cell + vec3i(0, towards.y, 0)) &&
+    isFull(cell + vec3i(towards.x, 0, 0)) && isFull(cell + vec3i(0, 0, towards.z));
 }
 
 @compute @workgroup_size(64)

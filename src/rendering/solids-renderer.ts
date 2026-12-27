@@ -1,3 +1,4 @@
+import type { Bindings } from '../gpu/pipeline';
 import { StructArray } from '../gpu/struct';
 import type { StageTimings } from '../gpu/timings';
 import type { Collider } from '../simulation/collider';
@@ -13,12 +14,21 @@ import type { ResolvedAppearance } from './appearance';
 import { parseColor } from './color';
 import { FrameLayout } from './layouts';
 import { LightMap } from './light-map';
+import type { Model } from './model';
+import { ModelRenderer, ShadowLayout } from './model-renderer';
 import type { CameraFrame } from './orbit-camera';
-import { bindResources, createPassPipeline, drawPass, TextureSet } from './pipelines';
+import {
+  bindResources,
+  createPassPipeline,
+  drawPass,
+  TextureSet,
+  type RenderPipeline,
+} from './pipelines';
 import cameraRayWgsl from './shaders/camera-ray.wgsl?raw';
 import compositeWgsl from './shaders/composite.wgsl?raw';
 import fullscreenWgsl from './shaders/fullscreen.wgsl?raw';
 import grainWgsl from './shaders/grain.wgsl?raw';
+import grainLookWgsl from './shaders/grain-look.wgsl?raw';
 import groundWgsl from './shaders/ground.wgsl?raw';
 import particleQuadWgsl from './shaders/particle-quad.wgsl?raw';
 import sceneWgsl from './shaders/scene.wgsl?raw';
@@ -29,14 +39,12 @@ import { VisibleParticles } from './visible-particles';
 
 /** Drawn radius relative to the particle spacing. Below about 0.7, gaps show in the surface. */
 const PARTICLE_RADIUS = 0.85;
-/** Each iteration blurs once horizontally and once vertically. */
-const SMOOTHING_ITERATIONS = 2;
 const TILES_ACROSS = 8;
 /** Relative to the tank height. */
 const FLOOR_THICKNESS = 0.05;
 
 const SURFACE_FORMAT = 'r32float';
-const ALBEDO_FORMAT = 'rgba8unorm';
+const INDEX_FORMAT = 'r32uint';
 const DEPTH_FORMAT = 'depth32float';
 export const LAYER_COLOR_FORMAT = 'rgba16float';
 export const LAYER_DISTANCE_FORMAT = 'r32float';
@@ -48,8 +56,6 @@ export interface RendererOptions {
   /** Frames between updates of the shadows. */
   readonly lightEvery?: number;
   readonly cullHidden?: boolean;
-  /** WGSL that declares colliders, if another engine owns them. */
-  readonly colliderWgsl?: string;
 }
 
 /** Where the picture goes: a canvas, or a color and distance layer for another renderer. */
@@ -62,30 +68,30 @@ interface Targets {
   readonly raw: GPUTextureView;
   readonly surface: GPUTextureView;
   readonly scratch: GPUTextureView;
-  readonly albedo: GPUTextureView;
+  readonly particles: GPUTextureView;
   readonly depth: GPUTextureView;
   readonly layer: readonly GPUTextureView[];
-  readonly shrink: GPUBindGroup | null;
-  /** The first pass reads the unsmoothed image, the later ones the result so far. */
-  readonly smoothFirst: GPUBindGroup;
-  readonly smoothHorizontal: GPUBindGroup;
-  readonly smoothVertical: GPUBindGroup;
-  readonly composite: GPUBindGroup;
+  readonly models: ReturnType<ModelRenderer['createImages']>;
+  readonly shrink: Bindings | null;
+  /** For each round and direction. The first pass reads the unsmoothed image. */
+  readonly smooth: readonly (readonly Bindings[])[];
+  readonly composite: Bindings;
 }
 
 interface Pipelines {
-  readonly particles: GPURenderPipeline;
-  readonly shrink: GPURenderPipeline;
-  readonly smoothHorizontal: GPURenderPipeline;
-  readonly smoothVertical: GPURenderPipeline;
-  readonly composite: GPURenderPipeline;
+  readonly particles: RenderPipeline;
+  readonly shrink: RenderPipeline;
+  /** Two rounds, each horizontal and then vertical. */
+  readonly smoothWide: readonly [RenderPipeline, RenderPipeline];
+  readonly smoothFine: readonly [RenderPipeline, RenderPipeline];
+  readonly composite: RenderPipeline;
 }
 
 /**
  * Draws a `GranularSimulation` in screen space.
  *
- * Particles become spheres that carry the color of many small grains. Their depth is smoothed into
- * one surface, which is then lit with shadows from the light map. See docs/architecture.md.
+ * Particles become spheres, whose depth is smoothed into one surface. That gets the pattern of its
+ * material, and shadows from the light map. See docs/architecture.md.
  */
 export class SolidsRenderer {
   readonly #device: GPUDevice;
@@ -100,8 +106,9 @@ export class SolidsRenderer {
   readonly #sampler: GPUSampler;
   readonly #visible: VisibleParticles;
   readonly #lightMap: LightMap;
+  readonly #models: ModelRenderer;
   readonly #pipelines: Pipelines;
-  readonly #particleBindings: GPUBindGroup;
+  readonly #particleBindings: Bindings;
   #targets: Targets | null = null;
   #defaultColor: ResolvedAppearance['solid'] = [0, 0, 0];
   #frames = 0;
@@ -122,14 +129,10 @@ export class SolidsRenderer {
     this.#setConstants();
     this.setAppearance(options.appearance);
 
-    this.#visible = new VisibleParticles(simulation, options.cullHidden ?? true);
+    this.#visible = new VisibleParticles(simulation, this.#frameBuffer, options.cullHidden ?? true);
     this.#lightMap = new LightMap(simulation, this.#visible, this.#frameBuffer);
-    this.#pipelines = createPipelines(
-      device,
-      target,
-      simulation.packed,
-      options.colliderWgsl ?? colliderStructWgsl + colliderWgsl,
-    );
+    this.#models = new ModelRenderer(simulation, this.#frameBuffer);
+    this.#pipelines = createPipelines(device, target, simulation.packed);
     this.#particleBindings = bindResources(device, this.#pipelines.particles, [
       { buffer: this.#frameBuffer },
       { buffer: simulation.particleBuffer },
@@ -159,7 +162,7 @@ export class SolidsRenderer {
     drawPass(encoder, {
       pipeline: pipelines.particles,
       bindings: this.#particleBindings,
-      targets: [targets.raw, targets.albedo],
+      targets: [targets.raw, targets.particles],
       depth: targets.depth,
       quads: this.#visible.draw,
       timing: timings?.pass('grains'),
@@ -172,20 +175,17 @@ export class SolidsRenderer {
         timing: timings?.pass('smoothing'),
       });
     }
-    for (let i = 0; i < SMOOTHING_ITERATIONS; i++) {
-      drawPass(encoder, {
-        pipeline: pipelines.smoothHorizontal,
-        bindings: i === 0 ? targets.smoothFirst : targets.smoothHorizontal,
-        targets: [targets.scratch],
-        timing: timings?.pass('smoothing'),
+    [pipelines.smoothWide, pipelines.smoothFine].forEach((round, i) => {
+      round.forEach((pipeline, j) => {
+        drawPass(encoder, {
+          pipeline,
+          bindings: targets.smooth[i]![j]!,
+          targets: [j === 0 ? targets.scratch : targets.surface],
+          timing: timings?.pass('smoothing'),
+        });
       });
-      drawPass(encoder, {
-        pipeline: pipelines.smoothVertical,
-        bindings: targets.smoothVertical,
-        targets: [targets.surface],
-        timing: timings?.pass('smoothing'),
-      });
-    }
+    });
+    this.#models.render(encoder, targets.models, timings);
     const finalTargets = output ? [output] : targets.layer;
     drawPass(encoder, {
       pipeline: pipelines.composite,
@@ -201,6 +201,7 @@ export class SolidsRenderer {
     this.#colorBuffer.destroy();
     this.#visible.destroy();
     this.#lightMap.destroy();
+    this.#models.destroy();
     this.#targets?.textures.destroy();
     this.#targets = null;
   }
@@ -216,24 +217,36 @@ export class SolidsRenderer {
     });
   }
 
-  /** Only needed on a canvas, where this renderer draws the colliders itself. */
-  setColliders(slots: readonly (Collider | null)[]): void {
+  /**
+   * In a layer, they are not drawn and only throw shadows. `borrowed` are those of the other engine.
+   */
+  setColliders(
+    own: readonly (Collider | null)[],
+    borrowed: readonly (Pick<Collider, 'color' | 'visible'> | null)[] = [],
+  ): void {
+    const slots = [...own, ...borrowed];
     slots.forEach((collider, index) => {
       const color = collider?.color ? parseColor(collider.color) : this.#defaultColor;
       this.#colors.set(color, index * 4);
+      this.#colors[index * 4 + 3] = collider?.visible === false ? 1 : 0;
     });
     this.#device.queue.writeBuffer(this.#colorBuffer, 0, this.#colors);
   }
 
+  setModels(models: readonly Model[]): void {
+    this.#models.setModels(models);
+  }
+
   /** Fills in the part of the frame uniforms that never changes. */
   #setConstants(): void {
-    const { tank, tankOrigin, cellSize, particleSpacing } = this.#simulation.config;
+    const { tank, tankOrigin, cellSize, particleSpacing, timeStep } = this.#simulation.config;
     this.#frame.set(0, {
       particleRadius: particleSpacing * PARTICLE_RADIUS,
       cellSize,
       tankMin: tankOrigin,
       tankMax: [tank.width / 2, tank.height, tank.depth / 2],
       tileSize: Math.max(tank.width, tank.depth) / TILES_ACROSS,
+      speedUnit: cellSize / timeStep,
       hasGround: this.#simulation.hasGround ? 1 : 0,
     });
   }
@@ -268,7 +281,7 @@ export class SolidsRenderer {
     const raw = textures.createView('raw surface', SURFACE_FORMAT);
     const surface = textures.createView('grain surface', SURFACE_FORMAT, downscale);
     const scratch = textures.createView('grain surface scratch', SURFACE_FORMAT, downscale);
-    const albedo = textures.createView('grain albedo', ALBEDO_FORMAT);
+    const particles = textures.createView('front particles', INDEX_FORMAT);
     const depth = textures.createView('grain depth', DEPTH_FORMAT);
     const layer = isLayer
       ? [
@@ -277,60 +290,65 @@ export class SolidsRenderer {
         ]
       : [];
 
+    const models = this.#models.createImages(textures);
+    this.#models.invalidate();
+
     const frame = { buffer: this.#frameBuffer };
-    const { shrink, smoothHorizontal, smoothVertical, composite } = this.#pipelines;
+    const { shrink, smoothWide, smoothFine, composite } = this.#pipelines;
+    const start = this.#halfSurface ? surface : raw;
     this.#targets = {
       textures,
       raw,
       surface,
       scratch,
-      albedo,
+      particles,
       depth,
       layer,
+      models,
       shrink: this.#halfSurface ? bindResources(device, shrink, [raw]) : null,
-      smoothFirst: bindResources(device, smoothHorizontal, [
-        frame,
-        this.#halfSurface ? surface : raw,
+      smooth: [smoothWide, smoothFine].map(([horizontal, vertical], i) => [
+        bindResources(device, horizontal, [frame, i === 0 ? start : surface]),
+        bindResources(device, vertical, [frame, scratch]),
       ]),
-      smoothHorizontal: bindResources(device, smoothHorizontal, [frame, surface]),
-      smoothVertical: bindResources(device, smoothVertical, [frame, scratch]),
       composite: bindResources(device, composite, [
         frame,
         { buffer: this.#simulation.colliderBuffer },
         surface,
         raw,
-        albedo,
+        particles,
         this.#lightMap.output,
         this.#sampler,
         { buffer: this.#simulation.materialBuffer },
         { buffer: this.#simulation.groundBuffer },
-        isLayer ? null : { buffer: this.#colorBuffer },
+        { buffer: this.#colorBuffer },
+        { buffer: this.#models.shadowBuffer },
+        this.#models.shadowMap,
+        this.#models.shadowSampler,
+        models.distance,
+        models.color,
+        models.normal,
+        { buffer: this.#simulation.particleBuffer },
       ]),
     };
     return this.#targets;
   }
 }
 
-function createPipelines(
-  device: GPUDevice,
-  target: RenderTarget,
-  packed: boolean,
-  colliderModule: string,
-): Pipelines {
-  const smoothing = (directionX: number, directionY: number) =>
+function createPipelines(device: GPUDevice, target: RenderTarget, packed: boolean): Pipelines {
+  const smoothing = (directionX: number, directionY: number, skipsPixels: number) =>
     createPassPipeline(device, {
       label: 'smooth grains',
       code: [FrameLayout.wgsl, fullscreenWgsl, smoothDepthWgsl],
       geometry: 'fullscreen',
       targets: [{ format: SURFACE_FORMAT }],
-      constants: { directionX, directionY },
+      constants: { directionX, directionY, skipsPixels },
     });
   return {
     particles: createPassPipeline(device, {
       label: 'grains',
       code: [FrameLayout.wgsl, materialWgsl, particleWgsl(packed), grainWgsl, particleQuadWgsl],
       geometry: 'quads',
-      targets: [{ format: SURFACE_FORMAT }, { format: ALBEDO_FORMAT }],
+      targets: [{ format: SURFACE_FORMAT }, { format: INDEX_FORMAT }],
       depthFormat: DEPTH_FORMAT,
     }),
     shrink: createPassPipeline(device, {
@@ -339,18 +357,22 @@ function createPipelines(
       geometry: 'fullscreen',
       targets: [{ format: SURFACE_FORMAT }],
     }),
-    smoothHorizontal: smoothing(1, 0),
-    smoothVertical: smoothing(0, 1),
+    smoothWide: [smoothing(1, 0, 1), smoothing(0, 1, 1)],
+    smoothFine: [smoothing(1, 0, 0), smoothing(0, 1, 0)],
     composite: createPassPipeline(device, {
       label: 'grain composite',
       code: [
         FrameLayout.wgsl,
-        colliderModule,
+        ShadowLayout.wgsl,
+        colliderStructWgsl,
+        colliderWgsl,
         materialWgsl,
+        particleWgsl(packed),
         sunWgsl,
         fullscreenWgsl,
         cameraRayWgsl,
         grainWgsl,
+        grainLookWgsl,
         groundWgsl,
         sceneWgsl,
         compositeWgsl,

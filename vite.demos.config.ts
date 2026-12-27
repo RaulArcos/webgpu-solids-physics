@@ -20,6 +20,8 @@ export default defineConfig({
       { find: 'webgpu-solids-physics', replacement: path('./src/index.ts') },
     ],
   },
+  // Packed again under the same version while both engines change, which the cache would not notice.
+  optimizeDeps: { exclude: ['webgpu-water-physics'] },
   build: {
     outDir: path('./dist-demos'),
     emptyOutDir: true,

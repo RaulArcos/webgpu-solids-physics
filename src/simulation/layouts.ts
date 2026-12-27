@@ -1,4 +1,5 @@
 import { defineStruct, loadFunction, storeFunction } from '../gpu/struct';
+import { BUCKET_PROFILE } from './collider';
 import packedParticleWgsl from './shaders/packed-particle.wgsl?raw';
 
 /**
@@ -36,9 +37,9 @@ export const SimulationParams = defineStruct('SimulationParams', {
   sleepDelay: 'u32',
   /** Share of a grain's water that dries per substep. */
   drying: 'f32',
-  /** Share of the way that water and grains approach each other's speed per substep. */
+  /** How fast water and grains approach each other's speed, per substep. */
   drag: 'f32',
-  /** Speed of water that wakes up resting grains. */
+  /** Speed of water that wakes up resting grains, in substeps of the water. */
   erosionSpeed: 'f32',
 });
 
@@ -109,7 +110,54 @@ export const ColliderLayout = defineStruct('Collider', {
   twist: 'vec3f',
 });
 
-export const MAX_COLLIDERS = 16;
+/**
+ * What some colliders have on top of `ColliderLayout`, which has to stay the same as in the water
+ * engine: the body they belong to, a belt, their own friction, and the load on them.
+ */
+export const AttachmentLayout = defineStruct('Attachment', {
+  /** Where the part should be, relative to its body. */
+  offset: 'vec3f',
+  /** Index of the body plus 1, or 0 for none. */
+  body: 'u32',
+  rotation: 'vec4f',
+  /** 0 to use that of the simulation. */
+  friction: 'f32',
+  /** Speed of the belt around the solid. */
+  belt: 'f32',
+  /** 1 to keep track of the load. */
+  measured: 'u32',
+  /** Cells and radians per substep on the way to the new place. */
+  moveRate: 'f32',
+  turnRate: 'f32',
+  /** From here on the GPU decides: where the part is by now. */
+  heldOffset: 'vec3f',
+  heldRotation: 'vec4f',
+  force: 'vec3f',
+  torque: 'vec3f',
+});
+
+export const BodyLayout = defineStruct('Body', {
+  position: 'vec3f',
+  rotation: 'vec4f',
+  /** Of the centre of mass. */
+  velocity: 'vec3f',
+  spin: 'vec3f',
+  /** From here on the CPU decides. */
+  centerOfMass: 'vec3f',
+  inverseMass: 'f32',
+  inverseInertia: 'mat3x3f',
+  push: 'vec3f',
+  twist: 'vec3f',
+});
+
+export const MAX_BODIES = 8;
+
+export const MAX_COLLIDERS = 32;
+
+/** In a tank of water, slots from here on hold copies of the colliders of that engine. */
+export const FIRST_BORROWED = 16;
+/** How many colliders the water engine has. */
+export const MAX_BORROWED = 16;
 
 /** Cells along each side of a block, the unit that falls asleep. */
 export const BLOCK_SIZE = 4;
@@ -142,8 +190,18 @@ export function particleWgsl(packed: boolean, writable = false): string {
 export const particleBytes = (packed: boolean): number =>
   packed ? PACKED_PARTICLE_WORDS * 4 : ParticleLayout.size;
 
+const profileWgsl = BUCKET_PROFILE.map(([x, y]) => `vec2f(${x}, ${y})`).join(', ');
+
 export const colliderStructWgsl =
   ColliderLayout.wgsl +
   loadFunction(ColliderLayout, 'colliders') +
-  `const MAX_COLLIDERS = ${MAX_COLLIDERS};\n`;
+  `const MAX_COLLIDERS = ${MAX_COLLIDERS};\n` +
+  `var<private> BUCKET_PROFILE: array<vec2f, 5> = array(${profileWgsl});\n`;
 export const storeColliderWgsl = storeFunction(ColliderLayout, 'colliders');
+/** The same struct next to that of the water engine, which has the name `Collider` there. */
+export const grainColliderWgsl = ColliderLayout.wgsl.replace(
+  'struct Collider',
+  'struct GrainCollider',
+);
+export const attachmentWgsl = AttachmentLayout.wgsl;
+export const bodyWgsl = `${BodyLayout.wgsl}const MAX_BODIES = ${MAX_BODIES};\n`;

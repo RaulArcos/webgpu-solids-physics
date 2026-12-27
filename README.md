@@ -2,7 +2,7 @@
 
 Sand, dirt, gravel, clay, mud and snow for the browser. MLS-MPM on WebGPU compute shaders, written in TypeScript. Works alone or in the same tank as [webgpu-water-physics](https://github.com/RaulArcos/webgpu-water-physics).
 
-No runtime dependencies, about 44 kB gzipped.
+No runtime dependencies, about 55 kB gzipped.
 
 ## Use it
 
@@ -51,6 +51,22 @@ const solids = await createSolids(document.querySelector('canvas')!, {
 
 Give the canvas a size in CSS. Lengths are in metres, Y is up, and the origin is the centre of the tank floor. Colliders, emitters, camera, `onFrame`, `play()`, `pause()`, `reset()` and `destroy()` work as they do in webgpu-water-physics.
 
+### Machines
+
+Give several colliders the same `body` and they move as one, with the weight and balance that their densities add up to. Colliders can be boxes, spheres, tracks with a running `belt`, or an open `bucket`. A `Model` draws your own triangles in their place, and `load` tells you what the material does to a part.
+
+```ts
+const body = { position: [0, 1, 0] };
+const track = { shape: 'track', body, size: [3.9, 0.84, 0.9], density: 850, belt: 1 };
+const left = { ...track, position: [0, 0.4, -1.2] };
+const right = { ...track, position: [0, 0.4, 1.2] };
+solids.colliders.push(left, right);
+
+right.belt = -1; // Turns on the spot.
+```
+
+[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. Heavy machines need `firmness` below, or they sink in. A tank holds 32 colliders and 8 bodies, or 16 colliders together with water.
+
 All options are documented in [`src/solids.ts`](src/solids.ts) and [`src/pile.ts`](src/pile.ts).
 
 ### Materials
@@ -88,7 +104,16 @@ const water = await createWater(canvas, { fill: 0.25, extensions: [layer] });
 
 Both use one grid, so they push each other everywhere they meet. Grains sink and lift the water level. Water soaks into the bed, darkens it, makes it stick or lose its hold, and carries it away where it runs fast. Floating and sinking colliders feel both.
 
-`seepage` sets how fast water sinks in, and `erosionSpeed` how fast it has to be to wake resting grains. The water decides the tank, detail, gravity and colliders.
+`seepage` sets how fast water sinks in, and `erosionSpeed` how fast it has to be to wake resting grains. The water decides the tank, detail and gravity.
+
+The grains also feel the colliders of the water. A few options say who feels what:
+
+- `colliders` and `models` of the layer are only there for the grains. This is where machines go.
+- `waterOnly: true` on a collider of the water hides it from the grains, and `visible: false` from the picture. A model can take its place.
+- `hollow: true` on a box of the water lets grains lie in it, such as the hold of a barge.
+- `layer.loadOn(collider)` is how hard the grains push on a collider of the water. The weight of a cargo is `-force[1]`.
+
+[`demos/coast`](demos/coast) uses all of it: a beach, a harbour, an excavator that can load a barge, and a ditch that lets the sea in. `npm run build:coast` builds it as a page of its own.
 
 This needs a version of webgpu-water-physics with the `extensions` option.
 
@@ -102,33 +127,36 @@ createSolids(canvas, {
 });
 ```
 
-| Option           | `quality` | `balanced` | `fast` | What it does                                                          |
-| ---------------- | --------- | ---------- | ------ | --------------------------------------------------------------------- |
-| `sleep`          | on        | on         | on     | Material at rest costs nothing until something disturbs it            |
-| `sleepSpeed`     | 0.01      | 0.02       | 0.03   | Speed in m/s that counts as resting                                   |
-| `sortEvery`      | 12        | 12         | 12     | Frames between sorting particles in memory. 0 for never               |
-| `packParticles`  | on        | on         | on     | 80 bytes per particle instead of 112                                  |
-| `cullHidden`     | on        | on         | on     | Skips drawing buried particles                                        |
-| `stepHeight`     | `tank`    | `fill`     | `fill` | Longer steps when the pile is lower than the tank                     |
-| `stepMargin`     | 0.5       | 0.5        | 0.65   | Longer steps, closer to the limit of what is stable                   |
-| `smoothMotion`   | on        | on         | on     | Moves particles between steps when drawing                            |
-| `halfSurface`    | off       | off        | on     | Smooths the surface at half resolution                                |
-| `lightEvery`     | 1         | 2          | 3      | Frames between shadow updates                                         |
-| `autoResolution` | off       | off        | on     | Lowers the resolution when frames take too long                       |
-| `focus`          | off       | off        | off    | Uses particles only near the surface or a place. The rest cannot move |
-| `timings`        | off       | off        | off    | Measures GPU time per stage. Read `solids.timings`                    |
+| Option           | `quality` | `balanced` | `fast` | What it does                                                           |
+| ---------------- | --------- | ---------- | ------ | ---------------------------------------------------------------------- |
+| `sleep`          | on        | on         | on     | Material at rest costs nothing until something disturbs it             |
+| `sleepSpeed`     | 0.01      | 0.02       | 0.03   | Speed in m/s that counts as resting                                    |
+| `activeLists`    | on        | on         | on     | The solver does not even look at sleeping material. Needs `sleep`      |
+| `sortEvery`      | 12        | 12         | 12     | Frames between sorting particles in memory. 0 for never                |
+| `packParticles`  | on        | on         | on     | 80 bytes per particle instead of 112                                   |
+| `cullHidden`     | on        | on         | on     | Skips drawing buried particles                                         |
+| `stepHeight`     | `tank`    | `fill`     | `fill` | Longer steps when the pile is lower than the tank                      |
+| `stepMargin`     | 0.5       | 0.5        | 0.65   | Longer steps, closer to the limit of what is stable                    |
+| `firmness`       | 1         | 1          | 1      | How little the ground gives under heavy loads. 4 takes twice the steps |
+| `smoothMotion`   | on        | on         | on     | Moves particles between steps when drawing                             |
+| `halfSurface`    | off       | off        | on     | Smooths the surface at half resolution                                 |
+| `lightEvery`     | 1         | 2          | 3      | Frames between shadow updates                                          |
+| `autoResolution` | off       | off        | on     | Lowers the resolution when frames take too long                        |
+| `focus`          | off       | off        | off    | Uses particles only near the surface or a place. The rest cannot move  |
+| `timings`        | off       | off        | off    | Measures GPU time per stage. Read `solids.timings`                     |
 
-In a tank of water, `stepHeight`, `autoResolution` and `timings` do nothing, because the water sets the pace.
+In a tank of water, `autoResolution` and `timings` do nothing. The grains take the same steps as the water unless you set `firmness`, and `stepHeight` only counts then.
 
 GPU milliseconds per frame for 299,000 particles on an RTX 5060 laptop GPU, at 1176 × 645 (one run each; the numbers while sliding vary by about 20%):
 
-| Setting                   | Solver, sliding | Solver, at rest | Whole frame, at rest |
-| ------------------------- | --------------- | --------------- | -------------------- |
-| `quality`                 | 10.1            | 0.7             | 2.7                  |
-| `quality`, no `sleep`     | 8.2             | 9.6             | 11.9                 |
-| `quality`, no `sortEvery` | 12.2            | 0.7             | 2.4                  |
-| `balanced`                | 8.5             | 0.5             | 2.5                  |
-| `fast`                    | 4.6             | 0.4             | 2.2                  |
+| Setting                     | Solver, sliding | Solver, at rest | Whole frame, at rest |
+| --------------------------- | --------------- | --------------- | -------------------- |
+| `quality`                   | 4.8             | 0.08            | 1.9                  |
+| `quality`, no `activeLists` | 5.1             | 0.37            | 2.1                  |
+| `quality`, no `sleep`       | 5.8             | 7.3             | 9.3                  |
+| `quality`, no `sortEvery`   | 15.0            | 0.08            | 1.7                  |
+| `balanced`                  | 3.3             | 0.07            | 1.9                  |
+| `fast`                      | 3.5             | 0.05            | 1.8                  |
 
 If a GPU cannot keep up, the material moves in slow motion instead of freezing the page. On laptops with two GPUs, the browser decides which one runs the page. In Windows you can change that under Settings > System > Display > Graphics.
 

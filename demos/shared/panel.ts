@@ -59,6 +59,14 @@ const CHOICES: readonly {
     ],
   },
   {
+    key: 'activeLists',
+    label: 'Skip sleeping',
+    values: [
+      ['Off', false],
+      ['On', true],
+    ],
+  },
+  {
     key: 'sortEvery',
     label: 'Sort particles',
     values: [
@@ -100,6 +108,16 @@ const CHOICES: readonly {
     values: [
       ['Tank', 'tank'],
       ['Fill', 'fill'],
+    ],
+  },
+  {
+    key: 'firmness',
+    label: 'Firm ground',
+    values: [
+      ['Normal', 1],
+      ['2×', 2],
+      ['3×', 3],
+      ['5×', 5],
     ],
   },
   {
@@ -163,9 +181,11 @@ const PRESETS: Readonly<Record<PerformancePreset, PerformanceOptions>> = {
 };
 const ALWAYS_ON: PerformanceOptions = {
   sleep: true,
+  activeLists: true,
   sortEvery: 12,
   packParticles: true,
   cullHidden: true,
+  firmness: 1,
   smoothMotion: true,
 };
 

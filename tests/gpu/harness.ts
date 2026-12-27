@@ -1,6 +1,7 @@
 import { create, globals } from 'webgpu';
 import { createRandom } from '../../src/math/random';
 import type { Vec3 } from '../../src/math/vec3';
+import type { Collider } from '../../src/simulation/collider';
 import { createSimulationConfig, type SimulationOptions } from '../../src/simulation/config';
 import { GranularSimulation, type SolverOptions } from '../../src/simulation/granular-simulation';
 import { particleBytes, ParticleLayout } from '../../src/simulation/layouts';
@@ -74,8 +75,20 @@ export function createSimulation(options: TestOptions = {}): GranularSimulation 
   const simulation = new GranularSimulation(device, config, { ...rest, materials, ground });
   simulation.setGravity(options.gravity ?? GRAVITY);
   const seeds = seedLayers(layers, config.particleSpacing, createRandom(1), ground);
-  simulation.addSeeds(seeds, restingStrain(seeds, materials, config, options.gravity ?? GRAVITY));
+  const strain = restingStrain(seeds, materials, config, options.gravity ?? GRAVITY);
+  simulation.addSeeds(seeds, strain);
+  refills.set(simulation, () => simulation.addSeeds(seeds, strain));
   return simulation;
+}
+
+const refills = new WeakMap<GranularSimulation, () => void>();
+
+/** Starts again with everything where it was, in the same steps as a tank on a page. */
+export function restart(simulation: GranularSimulation, colliders: readonly Collider[]): void {
+  simulation.clear();
+  simulation.colliders.reset();
+  refills.get(simulation)?.();
+  simulation.setColliders(colliders, 0);
 }
 
 /** Advances in short submissions, like frames do. */
@@ -153,14 +166,14 @@ function fromHalf(bits: number): number {
   return bits & 0x8000 ? -size : size;
 }
 
-/** Waits until loose colliders have their current pose. */
-export async function syncColliders(simulation: GranularSimulation): Promise<void> {
+/** Waits until loose colliders have their current pose. With a short `wait`, some come later. */
+export async function syncColliders(simulation: GranularSimulation, wait = 20): Promise<void> {
   const encoder = simulation.device.createCommandEncoder();
-  simulation.colliders!.recordRead(encoder);
+  simulation.colliders.recordRead(encoder);
   simulation.device.queue.submit([encoder.finish()]);
-  simulation.colliders!.finishRead();
+  simulation.colliders.finishRead();
   await simulation.device.queue.onSubmittedWorkDone();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setTimeout(resolve, wait));
 }
 
 export const mean = (values: readonly number[]) =>

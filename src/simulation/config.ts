@@ -57,6 +57,8 @@ export interface SimulationOptions {
   readonly stepMargin?: number;
   /** Deepest pile to expect, in metres. Defaults to the tank height. Lower means longer steps. */
   readonly stepHeight?: number;
+  /** See `PerformanceOptions.firmness`. */
+  readonly firmness?: number;
 }
 
 /** The part that another engine decides when the two share a tank. */
@@ -101,19 +103,41 @@ export function createSimulationConfig(options: SimulationOptions): SimulationCo
     Math.max(options.stepHeight ?? height, height * MIN_STEP_HEIGHT),
     height,
   );
-  const gravityStrength = Math.max(length(gravity), REFERENCE_GRAVITY);
-  const soundSpeed = SOUND_SPEED_FACTOR * Math.sqrt(gravityStrength * stepHeight);
+  const { firmness = 1 } = options;
   return completeConfig(
     {
       tank,
       tankOrigin: [-width / 2, 0, -depth / 2],
       cellSize,
-      timeStep: (margin * cellSize) / soundSpeed,
+      timeStep: stepSeconds({
+        cellSize,
+        gravity,
+        height: stepHeight,
+        firmness,
+        stepMargin: margin,
+      }),
       gridSize,
     },
     maxFill,
     margin,
   );
+}
+
+/** Longest step that keeps a pile of `height` metres from visibly squashing. */
+export function stepSeconds(options: {
+  readonly cellSize: number;
+  readonly gravity: Vec3;
+  readonly height: number;
+  readonly firmness: number;
+  readonly stepMargin: number;
+}): number {
+  const { cellSize, gravity, height, firmness, stepMargin } = options;
+  if (!(firmness >= 0.25 && firmness <= 100)) {
+    throw new SolidsError('invalid-option', 'firmness must be between 0.25 and 100');
+  }
+  const strength = Math.max(length(gravity), REFERENCE_GRAVITY);
+  const soundSpeed = SOUND_SPEED_FACTOR * Math.sqrt(strength * height * firmness);
+  return (stepMargin * cellSize) / soundSpeed;
 }
 
 /** Fills in the rest for a grid that already exists. */

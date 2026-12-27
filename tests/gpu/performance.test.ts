@@ -48,6 +48,29 @@ describe.skipIf(!device)('optimizations', () => {
     expect(asleep).toBeGreaterThan(awake! * 5);
   });
 
+  it('leave out nothing that is awake', async () => {
+    const landOnBed = async (activeLists: boolean) => {
+      const simulation = createSimulation({ fill: [{ height: 0.12 }], activeLists, sortEvery: 4 });
+      await run(simulation, 1);
+      const positions = Array.from({ length: 200 }, (_, i) => [
+        ((i % 10) - 5) * 0.01,
+        0.2 + Math.floor(i / 50) * 0.01,
+        ((Math.floor(i / 10) % 5) - 2) * 0.01,
+      ]);
+      simulation.addParticles({ positions: new Float32Array(positions.flat()), material: 0 });
+      await run(simulation, 0.8);
+      const particles = await readParticles(simulation);
+      const states = await readBlockStates(simulation);
+      simulation.destroy();
+      return { ...particles, states, bins: profile(particles.positions, -0.5, 0.5, 10) };
+    };
+    const [plain, listed] = [await landOnBed(false), await landOnBed(true)];
+    // Nothing is left hanging in the air, and the pile has the same shape.
+    expect(Math.max(...listed.positions.map(([, y]) => y))).toBeLessThan(0.17);
+    listed.bins.forEach((height, i) => expect(height).toBeCloseTo(plain.bins[i]!, 1));
+    expect(listed.states[0]).toBeGreaterThan(0);
+  });
+
   it('do not change where the material ends up', async () => {
     const plain = await outline({ sleep: false, sortEvery: 0, packParticles: false });
     for (const change of [
