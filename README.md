@@ -2,6 +2,13 @@
 
 Sand, dirt, gravel, clay, mud and snow for the browser. MLS-MPM on WebGPU compute shaders, written in TypeScript. Works alone or in the same tank as [webgpu-water-physics](https://github.com/RaulArcos/webgpu-water-physics).
 
+<p>
+  <img src="docs/images/excavator.gif" width="49%" alt="An excavator digs up gravel and empties its bucket into a dump truck">
+  <img src="docs/images/shore.gif" width="49%" alt="A dump truck drives through shallow water and up the beach, leaving a wake and tracks in the sand">
+</p>
+
+Both are from the `testzone` demo on High, with 1.4 million water particles from webgpu-water-physics. The digging is shown at twice the speed. A slower GPU shows them in slow motion.
+
 No runtime dependencies, about 55 kB gzipped.
 
 ## Use it
