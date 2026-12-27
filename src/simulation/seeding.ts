@@ -28,6 +28,11 @@ export interface TerrainFill extends FillBase {
   readonly height: Height;
   /** Bottom of the layer. Nothing is filled where it is above `height`. Defaults to the floor. */
   readonly base?: Height;
+  /** The only part of the tank that it covers. */
+  readonly area?: {
+    readonly min: readonly [x: number, z: number];
+    readonly max: readonly [x: number, z: number];
+  };
 }
 
 export type Fill = BoxFill | TerrainFill;
@@ -81,11 +86,12 @@ export function toLayer(fill: Fill, material: number, tank: TankSize, defaultWet
   }
   const base = heightFunction(fill.base ?? 0);
   const height = heightFunction(fill.height);
+  const { min = [-Infinity, -Infinity], max = [Infinity, Infinity] } = fill.area ?? {};
   return {
     material,
     wetness,
-    min: [-halfWidth, -halfDepth],
-    max: [halfWidth, halfDepth],
+    min: [Math.max(min[0], -halfWidth), Math.max(min[1], -halfDepth)],
+    max: [Math.min(max[0], halfWidth), Math.min(max[1], halfDepth)],
     base: (x, z) => clamp(base(x, z)),
     top: (x, z) => clamp(height(x, z)),
   };
@@ -252,32 +258,35 @@ export function restingStrain(
   gravity: Vec3,
 ): Float32Array {
   const strain = new Float32Array(seeds.count * 3);
-  const { gridSize, cellSize, tankOrigin, timeStep, stiffness } = config;
+  const { worldSize, cellSize, tankOrigin, timeStep, stiffness } = config;
   const pull = -gravity[1] * (timeStep ** 2 / cellSize);
   if (!(pull > 0)) return strain;
 
-  const [nx, ny, nz] = gridSize;
-  const load = new Float32Array(nx * ny * nz);
-  const cellOf = (i: number) => {
-    const cell = (axis: 0 | 1 | 2) => {
-      const position = (seeds.positions[i * 3 + axis]! - tankOrigin[axis]) / cellSize;
-      return Math.min(Math.max(Math.floor(position), 0), gridSize[axis] - 1);
-    };
-    return cell(0) + nx * (cell(1) + ny * cell(2));
+  const [nx, ny, nz] = worldSize;
+  const cellAlong = (i: number, axis: 0 | 1 | 2) => {
+    const position = (seeds.positions[i * 3 + axis]! - tankOrigin[axis]) / cellSize;
+    return Math.min(Math.max(Math.floor(position), 0), worldSize[axis] - 1);
   };
+  // Only columns with something in them get a place, since a large world is mostly empty.
+  const places = new Int32Array(nx * nz).fill(-1);
+  let columns = 0;
+  for (let i = 0; i < seeds.count; i++) {
+    const column = cellAlong(i, 0) + nx * cellAlong(i, 2);
+    if (places[column] === -1) places[column] = columns++;
+  }
+  const load = new Float32Array(columns * ny);
+  const cellOf = (i: number) =>
+    places[cellAlong(i, 0) + nx * cellAlong(i, 2)]! * ny + cellAlong(i, 1);
   const density = materials.map((material) => material.density / 1000);
   for (let i = 0; i < seeds.count; i++) load[cellOf(i)]! += density[seeds.materials[i]!]!;
 
   // From here on, `load` is the mass from the top of the tank down to the middle of each cell.
-  for (let z = 0; z < nz; z++) {
-    for (let x = 0; x < nx; x++) {
-      let above = 0;
-      for (let y = ny - 1; y >= 0; y--) {
-        const index = x + nx * (y + ny * z);
-        const own = load[index]!;
-        load[index] = above + own / 2;
-        above += own;
-      }
+  for (let column = 0; column < columns; column++) {
+    let above = 0;
+    for (let y = ny - 1; y >= 0; y--) {
+      const own = load[column * ny + y]!;
+      load[column * ny + y] = above + own / 2;
+      above += own;
     }
   }
 

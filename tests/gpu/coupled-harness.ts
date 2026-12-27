@@ -14,6 +14,11 @@ export interface Tank {
   run(seconds: number): Promise<void>;
   waterPositions(): Promise<Vec3[]>;
   grainPositions(): Promise<Vec3[]>;
+  /** The same in an endless sea, where neither engine counts from the corner of the tank. */
+  grainWorldPositions(): Promise<Vec3[]>;
+  waterWorldPositions(): Promise<Vec3[]>;
+  /** The whole buffer with this label. */
+  read(label: string): Promise<Float32Array>;
   destroy(): void;
 }
 
@@ -87,10 +92,16 @@ export async function createTank(water: WaterOptions, solids: SolidsLayerOptions
 
   const layer = createSolidsLayer(solids);
   let host!: WaterHost;
+  let drift: readonly [number, number] = [0, 0];
   const extension = {
     attach: (given: WaterHost) => {
       host = given;
-      return layer.attach(given);
+      const attached = layer.attach(given);
+      const beginFrame: typeof attached.beginFrame = (encoder, frame) => {
+        drift = frame.driftCells ?? drift;
+        attached.beginFrame(encoder, frame);
+      };
+      return { ...attached, beginFrame };
     },
   };
   const running = await createWater(canvas, {
@@ -129,6 +140,26 @@ export async function createTank(water: WaterOptions, solids: SolidsLayerOptions
     },
     waterPositions: () => positions('particles', running.particleCount),
     grainPositions: () => positions('grains', layer.particleCount),
+    grainWorldPositions: async () => {
+      const { width = 0, depth = 0 } = solids.world ?? {};
+      const { cellSize, gridSize, tankOrigin } = host;
+      const shift = ([0, 2] as const).map((axis) => {
+        const grid = gridSize[axis];
+        const half = (axis === 0 ? width : depth) / 2;
+        return Math.ceil((tankOrigin[axis] + half) / (grid * cellSize)) * grid * cellSize;
+      });
+      const grains = await positions('grains', layer.particleCount);
+      return grains.map(([x, y, z]) => [x - shift[0]!, y, z - shift[1]!]);
+    },
+    waterWorldPositions: async () => {
+      const drops = await positions('particles', running.particleCount);
+      const { cellSize } = host;
+      return drops.map(([x, y, z]) => [x + drift[0] * cellSize, y, z + drift[1] * cellSize]);
+    },
+    read: (label) => {
+      const buffer = buffers.get(label)![0]!;
+      return readBuffer(host.device, buffer, buffer.size);
+    },
     destroy: () => running.destroy(),
   };
 }

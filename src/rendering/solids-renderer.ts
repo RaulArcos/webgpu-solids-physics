@@ -1,10 +1,13 @@
 import type { Bindings } from '../gpu/pipeline';
 import { StructArray } from '../gpu/struct';
 import type { StageTimings } from '../gpu/timings';
+import { add, scale, type Vec3 } from '../math/vec3';
 import type { Collider } from '../simulation/collider';
-import type { GranularSimulation } from '../simulation/granular-simulation';
+import type { BorrowedCollider, GranularSimulation } from '../simulation/granular-simulation';
 import {
+  bodyWgsl,
   colliderStructWgsl,
+  FIRST_BORROWED,
   MAX_COLLIDERS,
   materialWgsl,
   particleWgsl,
@@ -112,6 +115,8 @@ export class SolidsRenderer {
   #targets: Targets | null = null;
   #defaultColor: ResolvedAppearance['solid'] = [0, 0, 0];
   #frames = 0;
+  #origin: Vec3 | null = null;
+  #hasWindowMoved = false;
 
   constructor(simulation: GranularSimulation, target: RenderTarget, options: RendererOptions) {
     const { device } = simulation;
@@ -138,6 +143,8 @@ export class SolidsRenderer {
       { buffer: simulation.particleBuffer },
       { buffer: this.#visible.list },
       { buffer: simulation.materialBuffer },
+      { buffer: simulation.colliderBuffer },
+      { buffer: simulation.colliders.bodies.bodyBuffer },
     ]);
   }
 
@@ -156,7 +163,9 @@ export class SolidsRenderer {
     const targets = this.#resize(size.width, size.height);
     this.#uploadFrame(camera, size, lead);
     this.#visible.record(encoder, timings);
-    if (this.#frames++ % this.#lightEvery === 0) this.#lightMap.render(encoder, timings);
+    const isDue = this.#frames++ % this.#lightEvery === 0 || this.#hasWindowMoved;
+    this.#hasWindowMoved = false;
+    if (isDue) this.#lightMap.render(encoder, timings);
 
     const pipelines = this.#pipelines;
     drawPass(encoder, {
@@ -185,7 +194,7 @@ export class SolidsRenderer {
         });
       });
     });
-    this.#models.render(encoder, targets.models, timings);
+    this.#models.render(encoder, targets.models, camera, timings);
     const finalTargets = output ? [output] : targets.layer;
     drawPass(encoder, {
       pipeline: pipelines.composite,
@@ -222,7 +231,7 @@ export class SolidsRenderer {
    */
   setColliders(
     own: readonly (Collider | null)[],
-    borrowed: readonly (Pick<Collider, 'color' | 'visible'> | null)[] = [],
+    borrowed: readonly (BorrowedCollider | null)[] = [],
   ): void {
     const slots = [...own, ...borrowed];
     slots.forEach((collider, index) => {
@@ -231,6 +240,9 @@ export class SolidsRenderer {
       this.#colors[index * 4 + 3] = collider?.visible === false ? 1 : 0;
     });
     this.#device.queue.writeBuffer(this.#colorBuffer, 0, this.#colors);
+
+    const thin = slots.flatMap((collider, index) => (hasThinWalls(collider) ? [index + 1] : []));
+    this.#frame.set(0, { thinWalls: [0, 1, 2, 3].map((i) => thin[i] ?? 0) });
   }
 
   setModels(models: readonly Model[]): void {
@@ -239,16 +251,29 @@ export class SolidsRenderer {
 
   /** Fills in the part of the frame uniforms that never changes. */
   #setConstants(): void {
-    const { tank, tankOrigin, cellSize, particleSpacing, timeStep } = this.#simulation.config;
+    const { config } = this.#simulation;
+    const { tank, tankOrigin, cellSize, particleSpacing, timeStep, gridSize, worldSize } = config;
     this.#frame.set(0, {
       particleRadius: particleSpacing * PARTICLE_RADIUS,
       cellSize,
       tankMin: tankOrigin,
-      tankMax: [tank.width / 2, tank.height, tank.depth / 2],
+      tankMax: add(tankOrigin, scale(worldSize, cellSize)),
+      gridSize: [gridSize[0], gridSize[2]],
+      isWindowed: config.isWindowed ? 1 : 0,
       tileSize: Math.max(tank.width, tank.depth) / TILES_ACROSS,
       speedUnit: cellSize / timeStep,
       hasGround: this.#simulation.hasGround ? 1 : 0,
     });
+  }
+
+  #placeWindow(): void {
+    const { origin, config } = this.#simulation;
+    if (origin === this.#origin) return;
+    this.#origin = origin;
+    this.#hasWindowMoved = true;
+    const low = add(config.tankOrigin, scale(origin, config.cellSize));
+    const high = add(low, scale(config.gridSize, config.cellSize));
+    this.#frame.set(0, { windowMin: [low[0], low[2]], windowMax: [high[0], high[2]] });
   }
 
   #uploadFrame(
@@ -256,6 +281,7 @@ export class SolidsRenderer {
     size: { readonly width: number; readonly height: number },
     lead: number,
   ): void {
+    this.#placeWindow();
     this.#frame.set(0, {
       view: camera.view,
       projection: camera.projection,
@@ -334,6 +360,13 @@ export class SolidsRenderer {
   }
 }
 
+/** Open vessels that grains can be in. Those that they do not feel are left out. */
+function hasThinWalls(collider: Collider | BorrowedCollider | null): boolean {
+  if (!collider || ('waterOnly' in collider && collider.waterOnly)) return false;
+  if ('hollow' in collider && collider.hollow) return true;
+  return 'shape' in collider && (collider.shape === 'bucket' || collider.shape === 'container');
+}
+
 function createPipelines(device: GPUDevice, target: RenderTarget, packed: boolean): Pipelines {
   const smoothing = (directionX: number, directionY: number, skipsPixels: number) =>
     createPassPipeline(device, {
@@ -346,7 +379,17 @@ function createPipelines(device: GPUDevice, target: RenderTarget, packed: boolea
   return {
     particles: createPassPipeline(device, {
       label: 'grains',
-      code: [FrameLayout.wgsl, materialWgsl, particleWgsl(packed), grainWgsl, particleQuadWgsl],
+      code: [
+        FrameLayout.wgsl,
+        materialWgsl,
+        particleWgsl(packed),
+        colliderStructWgsl,
+        colliderWgsl,
+        bodyWgsl,
+        `const FIRST_BORROWED = ${FIRST_BORROWED}u;\n`,
+        grainWgsl,
+        particleQuadWgsl,
+      ],
       geometry: 'quads',
       targets: [{ format: SURFACE_FORMAT }, { format: INDEX_FORMAT }],
       depthFormat: DEPTH_FORMAT,

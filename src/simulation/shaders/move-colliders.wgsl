@@ -55,6 +55,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (collider.shape == SHAPE_NONE || collider.inverseMass == 0.0) {
     return;
   }
+  if (!isCovered(cellAt(collider.center))) {
+    // There is nothing to hold it up.
+    colliders[index].velocity = vec3f(0.0);
+    colliders[index].angularVelocity = vec3f(0.0);
+    return;
+  }
   let force = takeForce(index);
   let torque = collider.radius * takeTorque(index);
 
@@ -70,7 +76,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   collider.center += collider.velocity;
   collider.rotation = turn(collider.rotation, collider.angularVelocity);
 
-  let size = vec3f(params.gridSize);
+  let size = vec3f(params.worldSize);
   let margin = min(reach(collider), 0.5 * size);
   let inside = clamp(collider.center, margin, size - margin);
   let hit = inside != collider.center;

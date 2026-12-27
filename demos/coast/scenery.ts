@@ -52,9 +52,7 @@ export function createQuay(): { collider: BoxCollider; model: Model } {
   };
 }
 
-export function createLighthouse(): { collider: BoxCollider; model: Model } {
-  const [x, z] = LIGHTHOUSE;
-  const base = 2.7;
+export function drawLighthouse(): Mesh {
   const mesh = new MeshBuilder();
   mesh.cylinder([0, -1, 0], [0, 0.7, 0], 1, CONCRETE, 24);
   const [from, to, bands] = [0.7, 5.5, 5];
@@ -72,9 +70,14 @@ export function createLighthouse(): { collider: BoxCollider; model: Model } {
     mesh.cylinder([px, to, pz], [px, to + 0.5, pz], 0.02, IRON, 5);
   }
   mesh.box([-0.77, 1.15, 0], [0.1, 0.9, 0.5], IRON);
+  return mesh.build();
+}
+
+export function createLighthouse(): { collider: BoxCollider; model: Model } {
+  const [x, z] = LIGHTHOUSE;
   return {
     collider: { shape: 'box', position: [x, 1.9, z], size: [1.4, 3.8, 1.4], visible: false },
-    model: { mesh: mesh.build(), position: [x, base, z] },
+    model: { mesh: drawLighthouse(), position: [x, 2.7, z] },
   };
 }
 
@@ -133,7 +136,7 @@ export function createPalms(): Model[] {
   }));
 }
 
-function drawPalm(): Mesh {
+export function drawPalm(): Mesh {
   const mesh = new MeshBuilder();
   const lean = (t: number): Vec3 => [0.9 * t * t, 3.6 * t, 0];
   const pieces = 7;
@@ -193,7 +196,7 @@ export function createCargo(): { colliders: BoxCollider[]; models: Model[] } {
   return { colliders, models };
 }
 
-function drawContainer([length, height, width]: Vec3, color: string): Mesh {
+export function drawContainer([length, height, width]: Vec3, color: string): Mesh {
   const mesh = new MeshBuilder();
   const paint: Finish = [color, 0.25];
   mesh.box([0, 0, 0], [length - 0.05, height - 0.05, width - 0.05], paint);

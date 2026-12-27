@@ -37,8 +37,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     return;
   }
   let block = vec3u(id.x % count.x, (id.x / count.x) % count.y, id.x / (count.x * count.y));
-  let center = (vec3f(block) + 0.5) * f32(BLOCK_SIZE);
-  let left = atomicLoad(&restlessness[id.x]) & ~TOUCHED;
+  let center = vec3f(cellStoredAt(block * BLOCK_SIZE)) + 0.5 * f32(BLOCK_SIZE);
+  let before = atomicLoad(&restlessness[id.x]);
+  let left = before & RESTLESS;
+  let entering = (before / ENTERING) & 3u;
   let touch = select(0u, TOUCHED, isDisturbed(center));
-  atomicStore(&restlessness[id.x], (max(left, 1u) - 1u) | touch);
+  atomicStore(&restlessness[id.x], (max(left, 1u) - 1u) | ((max(entering, 1u) - 1u) * ENTERING) | touch);
 }

@@ -12,6 +12,11 @@ export interface Mesh {
    * for rubber to 1 for glass.
    */
   readonly colors: Float32Array;
+  /**
+   * For land: size in metres of the grains or blades that it looks like it is made of. The fourth
+   * number of each color is then how wet it is.
+   */
+  readonly grain?: number;
 }
 
 /**
@@ -29,4 +34,9 @@ export interface Model {
   rotation?: Quaternion;
   /** Defaults to true. */
   visible?: boolean;
+  /**
+   * Never moves. In a large world, only such models throw shadows outside of the simulated part, since
+   * those are drawn once.
+   */
+  readonly still?: boolean;
 }

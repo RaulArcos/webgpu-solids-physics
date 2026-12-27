@@ -12,6 +12,7 @@ struct ModelVertex {
   @location(1) color: vec4f,
   // From the camera plane, in metres.
   @location(2) distance: f32,
+  @location(3) @interpolate(flat) grain: f32,
 }
 
 struct ModelOutput {
@@ -25,6 +26,11 @@ fn turned(rotation: vec4f, v: vec3f) -> vec3f {
   return v + rotation.w * t + cross(rotation.xyz, t);
 }
 
+// How the waves of the sea tilt a body, as a turn around an axis.
+fn tilt(lift: vec3f, v: vec3f) -> vec3f {
+  return v + cross(vec3f(-lift.z, 0.0, lift.y), v);
+}
+
 fn worldPosition(index: u32, local: vec3f) -> vec3f {
   let position = instances[index].position + turned(instances[index].rotation, local);
   let body = instances[index].body;
@@ -32,8 +38,11 @@ fn worldPosition(index: u32, local: vec3f) -> vec3f {
     return position;
   }
   // The GPU has the newest pose, so the parts never lag behind the grains around them.
-  let origin = bodies[body - 1u].position + bodies[body - 1u].velocity * frame.lead;
-  return origin * frame.cellSize + frame.tankMin + turned(bodies[body - 1u].rotation, position);
+  let lift = bodies[body - 1u].lift;
+  let origin = bodies[body - 1u].position + bodies[body - 1u].velocity * frame.lead +
+    vec3f(0.0, lift.x, 0.0);
+  return origin * frame.cellSize + frame.tankMin +
+    tilt(lift, turned(bodies[body - 1u].rotation, position));
 }
 
 fn worldNormal(index: u32, local: vec3f) -> vec3f {
@@ -42,7 +51,7 @@ fn worldNormal(index: u32, local: vec3f) -> vec3f {
   if (body == 0u) {
     return normal;
   }
-  return turned(bodies[body - 1u].rotation, normal);
+  return normalize(tilt(bodies[body - 1u].lift, turned(bodies[body - 1u].rotation, normal)));
 }
 
 @vertex
@@ -53,12 +62,13 @@ fn vertexMain(
   @location(2) color: vec4f,
 ) -> ModelVertex {
   let view = frame.view * vec4f(worldPosition(index, position), 1.0);
-  return ModelVertex(frame.projection * view, worldNormal(index, normal), color, -view.z);
+  let grain = instances[index].grain;
+  return ModelVertex(frame.projection * view, worldNormal(index, normal), color, -view.z, grain);
 }
 
 @fragment
 fn fragmentMain(in: ModelVertex) -> ModelOutput {
-  return ModelOutput(in.distance, in.color, vec4f(normalize(in.normal), 0.0));
+  return ModelOutput(in.distance, in.color, vec4f(normalize(in.normal), in.grain));
 }
 
 @vertex
@@ -67,4 +77,12 @@ fn shadowMain(
   @location(0) position: vec3f,
 ) -> @builtin(position) vec4f {
   return shadowFrame.projection * vec4f(worldPosition(index, position), 1.0);
+}
+
+@vertex
+fn farShadowMain(
+  @builtin(instance_index) index: u32,
+  @location(0) position: vec3f,
+) -> @builtin(position) vec4f {
+  return shadowFrame.farProjection * vec4f(worldPosition(index, position), 1.0);
 }

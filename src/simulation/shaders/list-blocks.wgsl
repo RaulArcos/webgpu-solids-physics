@@ -19,6 +19,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (params.isLooped == 1) {
       other.x = (other.x + count.x) % count.x;
     }
+    if (WINDOWED) {
+      // Those on the other side of the window sleep, so it does not matter that they are far away.
+      other = vec3i((other.x + count.x) % count.x, other.y, (other.z + count.z) % count.z);
+    }
     if (any(other < vec3i(0)) || any(other >= count)) {
       continue;
     }

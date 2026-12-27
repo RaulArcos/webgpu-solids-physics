@@ -15,9 +15,11 @@ fn main(
   @builtin(local_invocation_index) local: u32,
   @builtin(workgroup_id) group: vec3u,
 ) {
-  if (id.x < params.particleCount &&
-    blockStates[blockOf(cellAt(particlePosition(id.x)))] != ASLEEP) {
-    atomicStore(&isAwake, 1u);
+  if (id.x < params.particleCount) {
+    let cell = cellAt(particlePosition(id.x));
+    if (blockStates[blockOf(cell)] != ASLEEP && isCovered(cell)) {
+      atomicStore(&isAwake, 1u);
+    }
   }
   workgroupBarrier();
   if (local == 0u && atomicLoad(&isAwake) == 1u) {

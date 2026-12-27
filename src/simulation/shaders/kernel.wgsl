@@ -30,7 +30,7 @@ struct Node {
 // also cancels the flow along it. A looped tank has no walls along x, so nodes past one end are the
 // ones at the other end.
 fn nodeAt(requested: vec3i) -> Node {
-  let size = vec3i(params.gridSize);
+  let size = vec3i(params.worldSize);
   var cell = requested;
   if (params.isLooped == 1) {
     cell.x = (cell.x + size.x) % size.x;

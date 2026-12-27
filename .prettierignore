@@ -1,4 +1,6 @@
 dist
 dist-demos
 dist-coast
+dist-island
+dist-testzone
 package-lock.json

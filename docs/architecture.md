@@ -60,6 +60,28 @@ What wakes a block: a moving particle nearby, a collider that moves or is loose,
 
 With `focus`, everything below the loose layer is a height field, the ground. The solver holds grid nodes in it still, and the renderer traces it as a surface with the texture of the material. It is worked out once, at the start.
 
+A `ground` of your own replaces the one that is worked out.
+
+## Large worlds
+
+With `world`, the grid is a window that moves over a larger map (`grid.wgsl`), as in the water engine. Cells stay where they are in memory, and what leaves on one side makes room for what enters on the other. Grains outside of the window sleep and are not in the grid. `enter-blocks.wgsl` starts the blocks that come in, and `window-edge.wgsl` handles the border. The grids of both engines start a whole number of windows apart, so the same place has the same index in both.
+
+A vessel that carries grains has to stay where it is while it is outside, or its cargo is left behind. `Barge.hold` does that.
+
+### Living ground
+
+With `terrain`, `living-land.ts` keeps one `LandColumn` of 12 bytes for every column of cells of the world: height, bedrock, soil, what lies on top of it, and flags. All of it stays on the GPU. Ground is firm, or loose around the focus, where it is made of grains. Every few frames there is a survey:
+
+1. `touch-land` notes where grains are moving and where belts press.
+2. `weigh-land` and `measure-land` add up the grains of each column. Firm ground next to them counts as grains too, so nothing bulges along the edge.
+3. `settle-land` writes the new heights down, if they differ by more than the unevenness of the grains, and decides what is loose from now on.
+4. `remove-grains` frees the grains of ground that became firm. The next sort puts them last, and `seed-grains` takes from there to fill ground that became loose. Seeds start with the strain that carries what is above them, so nothing sinks.
+5. `draw-seabed` tells the water where there is land now.
+
+Before the window moves, there is one more survey where it was, so that nothing gets left behind. Grains in a `Hold` are never weighed or removed.
+
+`land-surface.ts` draws all of it from the same buffer, as rings of a grid around the camera that get coarser further out. Columns that changed while they are loose are left out. There, one sees the grains and the bedrock below them.
+
 ## Machines
 
 A `Body` is a set of colliders that move as one. `body.ts` adds up their mass and inertia. The body itself moves on the GPU, every substep, because grains push it at that pace.
@@ -106,6 +128,10 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 - One grain on screen is not one grain in the solver. A particle stands for a clump about half a grid cell wide, and layers thinner than two cells are unreliable. That also limits how fine a channel water can cut.
 - Material is slightly springy, because real stiffness would need far smaller steps.
+- The layer takes 16 colliders of its own, and leaves out any more. The excavator and the truck of `demos/island` use all of them.
+- Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
+- Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
+- The water feels a barge as a plain box, which digs its bow in at speed. `BOW_LIFT` in `demos/coast/barge.ts` stands for the sloping bow of a real one.
 - Loose colliders and bodies pass through each other. The excavator checks its own arm against the skip.
 - Moving an arm does not push the machine back, only what the arm touches does.
 - Heavy loads sink in too far, because the solver's ground is softer than real ground. `firmness` helps, but costs steps.

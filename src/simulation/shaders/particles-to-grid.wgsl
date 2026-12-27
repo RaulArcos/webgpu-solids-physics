@@ -61,7 +61,7 @@ fn scatter(index: u32, block: vec3u) {
   }
   let cell = cellAt(particlePosition(index));
   let state = blockStates[blockOf(cell)];
-  if (state == ASLEEP) {
+  if (state == ASLEEP || !isCovered(cell)) {
     return;
   }
   let particle = loadParticle(index);

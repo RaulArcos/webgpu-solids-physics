@@ -28,13 +28,22 @@ import type {
   SharedSolver,
   Stir,
 } from './simulation/granular-simulation';
+import { BLOCK_SIZE, FIRST_BORROWED } from './simulation/layouts';
+import { grainCapacity, type HeldBox, type SeabedPicture } from './simulation/living-land';
 import { isFilled } from './simulation/seeding';
+import { toLand, type Hold, type TerrainOptions } from './simulation/terrain';
+
+export type { Hold, TerrainOptions, TerrainPoint } from './simulation/terrain';
 
 /** The part of `WaterHost` that is used here. */
 export interface SolidsHost extends SharedGrid, SharedSolver {
   readonly device: GPUDevice;
   /** m/s² */
   readonly gravity: Vec3;
+  /** The grid is a window that moves through an endless sea. */
+  readonly isEndless?: boolean;
+  /** Where the water looks up what is land. */
+  readonly seabed?: SeabedPicture | null;
 }
 
 export interface SolidsLayerFrame {
@@ -45,6 +54,10 @@ export interface SolidsLayerFrame {
   readonly stir: Stir | null;
   /** The collider of the water in each slot of its buffer. */
   readonly slots: readonly (BorrowedCollider | null)[];
+  /** In an endless sea: the lowest cell of the grid along x and z, counted from `tankOrigin`. */
+  readonly gridStart?: readonly [x: number, z: number];
+  /** In an endless sea: the cell that the colliders count from. */
+  readonly driftCells?: readonly [x: number, z: number];
 }
 
 /**
@@ -70,6 +83,19 @@ export interface SolidsLayerOptions extends PileOptions {
   colliders?: Collider[];
   /** Triangle meshes to draw. */
   models?: Model[];
+  /**
+   * Size in metres of the land around the middle of an `endless` sea. Fills and `ground` can be anywhere
+   * on it, but only what is in the `detailArea` of the water moves. The rest stays as it was left.
+   */
+  world?: { readonly width: number; readonly depth: number };
+  /**
+   * With a `world`: ground that can be dug everywhere. It is a surface that turns into grains around the
+   * `focus` of the layer, and back again. Digging changes it for good, and the sea flows into what is
+   * dug next to it. Replaces `ground`, `fill` and `emitters`.
+   */
+  terrain?: TerrainOptions;
+  /** With a `terrain`: rooms whose load belongs to a machine. At most 4. */
+  holds?: Hold[];
   /** How fast water sinks into the material, in m/s. Coarse sand is about 0.003 and gravel 0.03. */
   seepage?: number;
   /** Speed of the water that starts to carry resting grains away, in m/s. */
@@ -95,6 +121,10 @@ export class SolidsLayer {
   readonly colliders: Collider[];
   /** Triangle meshes to draw. Their `body` can also be a floating collider of the water. */
   readonly models: Model[];
+  /** With a `terrain`: rooms whose load belongs to a machine. */
+  readonly holds: Hold[];
+  /** With a `terrain`: where the ground is loose. The middle of the `detailArea` if null. */
+  focus: readonly [x: number, z: number] | null = null;
   readonly #options: SolidsLayerOptions;
   readonly #emitterFlow = new EmitterFlow();
   #appearance: AppearanceOptions;
@@ -107,11 +137,13 @@ export class SolidsLayer {
     this.emitters = options.emitters ?? [];
     this.colliders = options.colliders ?? [];
     this.models = options.models ?? [];
+    this.holds = options.holds ?? [];
   }
 
   /** 0 until the water has started. */
   get particleCount(): number {
-    return this.#running?.simulation.particleCount ?? 0;
+    const simulation = this.#running?.simulation;
+    return simulation?.land?.grainCount ?? simulation?.particleCount ?? 0;
   }
 
   /**
@@ -134,15 +166,25 @@ export class SolidsLayer {
       throw new SolidsError('invalid-option', 'This layer is already in use by another tank');
     }
     const performance = resolvePerformance(this.#options.performance);
-    const pile = new Pile(this.#options, host.tank, performance);
-    const { tank, tankOrigin, cellSize, gridSize, isLooped } = host;
+    const world = host.isEndless ? placeWorld(host, this.#options.world) : null;
+    const { tank, tankOrigin, worldSize } = world ?? { ...host, worldSize: undefined };
+    const { terrain } = this.#options;
+    if (terrain && !world) throw new SolidsError('invalid-option', 'terrain needs an endless sea');
+    const pile = new Pile(
+      terrain ? { ...this.#options, fill: [] } : this.#options,
+      tank,
+      performance,
+    );
+    const land = terrain && toLand(terrain, pile.materials, (name) => pile.materialIndex(name));
+    const { cellSize, gridSize, isLooped } = host;
     const steps = stepsPerWaterStep(host, this.#options.performance, performance, pile.height);
     const timeStep = host.timeStep / steps;
-    const config = completeConfig(
-      { tank, tankOrigin, cellSize, timeStep, gridSize, isLooped },
+    const complete = completeConfig(
+      { tank, tankOrigin, cellSize, timeStep, gridSize, isLooped, ...(worldSize && { worldSize }) },
       pile.maxFill,
       performance.stepMargin,
     );
+    const config = land ? { ...complete, maxParticles: grainCapacity(land, cellSize) } : complete;
     const { seepage, erosionSpeed } = this.#options;
     const { result, compiled } = compileTogether(host.device, () => {
       const simulation = pile.createSimulation(host.device, config, host.gravity, {
@@ -150,6 +192,8 @@ export class SolidsLayer {
         stepsPerWaterStep: steps,
         seepage,
         erosionSpeed,
+        land,
+        seabed: host.seabed ?? undefined,
       });
       const renderer = new SolidsRenderer(
         simulation,
@@ -167,13 +211,20 @@ export class SolidsLayer {
     return {
       ready: compiled,
       beginFrame: (encoder: GPUCommandEncoder, frame: SolidsLayerFrame): void => {
+        if (world) world.follow(simulation, frame);
         simulation.setGravity(frame.gravity);
         simulation.setStir(frame.stir);
         simulation.borrowColliders(frame.slots);
         simulation.setColliders(this.colliders, frame.elapsed);
+        if (land && world) {
+          simulation.setFocus(
+            this.focus ?? world.middle(simulation),
+            findHolds(this.holds, simulation.colliders.slots, frame.slots),
+          );
+        }
         renderer.setColliders(simulation.colliders.slots, frame.slots);
         const seconds = frame.substeps * host.timeStep;
-        pile.emit(simulation, this.#emitterFlow, this.emitters, seconds);
+        if (!land) pile.emit(simulation, this.#emitterFlow, this.emitters, seconds);
         simulation.beginFrame(encoder);
       },
       substep: (pass: GPUComputePassEncoder): void => {
@@ -207,6 +258,59 @@ export class SolidsLayer {
       },
     };
   }
+}
+
+/** The land in an endless sea, around the window of the water. */
+function placeWorld(host: SolidsHost, size: SolidsLayerOptions['world']) {
+  if (!size) throw new SolidsError('invalid-option', 'An endless sea needs the size of the world');
+  const { cellSize, gridSize, tankOrigin, tank } = host;
+  // Both engines store a cell at its place modulo the size of the grid. With the corners a whole
+  // number of grids apart, that is the same place.
+  const along = (axis: 0 | 2, length: number) => {
+    const grid = gridSize[axis];
+    const before = Math.ceil((tankOrigin[axis] + length / 2) / (grid * cellSize)) * grid;
+    const origin = tankOrigin[axis] - before * cellSize;
+    const cells = Math.ceil((length / 2 - origin) / (cellSize * BLOCK_SIZE)) * BLOCK_SIZE;
+    return { before, origin, cells: Math.max(cells, grid) };
+  };
+  const [x, z] = [along(0, size.width), along(2, size.depth)];
+  const worldSize: Vec3 = [x.cells, gridSize[1], z.cells];
+  return {
+    tank: { width: size.width, height: tank.height, depth: size.depth },
+    tankOrigin: [x.origin, tankOrigin[1], z.origin] as const,
+    worldSize,
+    /** Of the window, in metres. */
+    middle: ({ origin }: GranularSimulation): readonly [x: number, z: number] => [
+      x.origin + (origin[0] + gridSize[0] / 2) * cellSize,
+      z.origin + (origin[2] + gridSize[2] / 2) * cellSize,
+    ],
+    follow(simulation: GranularSimulation, frame: SolidsLayerFrame): void {
+      const { gridStart = [0, 0], driftCells = [0, 0] } = frame;
+      const [startX, startZ] = [gridStart[0] + x.before, gridStart[1] + z.before];
+      if (
+        Math.min(startX, startZ) < 0 ||
+        startX + gridSize[0] > x.cells ||
+        startZ + gridSize[2] > z.cells
+      ) {
+        throw new SolidsError('invalid-option', 'The detailArea of the water left the world');
+      }
+      simulation.moveWindow([startX, 0, startZ]);
+      simulation.setBorrowedShift([driftCells[0] + x.before, 0, driftCells[1] + z.before]);
+    },
+  };
+}
+
+function findHolds(
+  holds: readonly Hold[],
+  own: readonly unknown[],
+  borrowed: readonly unknown[],
+): HeldBox[] {
+  return holds.flatMap(({ solid, min, max }) => {
+    const index = own.indexOf(solid);
+    if (index !== -1) return [{ collider: index, min, max }];
+    const other = borrowed.indexOf(solid);
+    return other === -1 ? [] : [{ collider: FIRST_BORROWED + other, min, max }];
+  });
 }
 
 /** How many steps the material takes in each one of the water. */

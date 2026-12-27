@@ -21,18 +21,32 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if (params.isLooped == 1) {
           other.x = (other.x + count.x) % count.x;
         }
+        if (WINDOWED) {
+          // Those on the other side of the window sleep, so it does not matter that they are far away.
+          other = vec3i((other.x + count.x) % count.x, other.y, (other.z + count.z) % count.z);
+        }
         if (any(other < vec3i(0)) || any(other >= count)) {
           continue;
         }
         let restless = restlessness[blockIndex(vec3u(other))];
         let distance = max(abs(x), max(abs(y), abs(z)));
-        if ((restless & ~TOUCHED) != 0u) {
+        if ((restless & RESTLESS) != 0u) {
           state = max(state, select(BORDER, AWAKE, distance <= 1));
-        } else if (restless != 0u && distance <= 1) {
+        } else if ((restless & TOUCHED) != 0u && distance <= 1) {
           // Something rests on it. Those around it only have to move once its grains do.
           state = max(state, select(BORDER, AWAKE, distance == 0));
         }
       }
+    }
+  }
+  if (WINDOWED) {
+    if ((restlessness[id.x] & (3u * ENTERING)) != 0u) {
+      state = max(state, BORDER);
+    }
+    // Nothing moves next to the edge of the window, where the grid ends.
+    let toEdge = blocksToEdge(vec3u(block), params.windowOrigin);
+    if (toEdge < 2) {
+      state = select(min(state, BORDER), ASLEEP, toEdge < 1);
     }
   }
   if (blockStates[id.x] != state) {

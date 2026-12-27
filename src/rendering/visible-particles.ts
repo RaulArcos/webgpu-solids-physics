@@ -1,6 +1,6 @@
 import type { StageTimings } from '../gpu/timings';
 import type { GranularSimulation } from '../simulation/granular-simulation';
-import { particleWgsl } from '../simulation/layouts';
+import { BLOCK_SIZE, particleWgsl } from '../simulation/layouts';
 import countParticlesWgsl from '../simulation/shaders/count-particles.wgsl?raw';
 import gridWgsl from '../simulation/shaders/grid.wgsl?raw';
 import { createStage, runStage, type Stage } from '../simulation/stage';
@@ -26,7 +26,11 @@ export class VisibleParticles {
       device.createBuffer({ label, size, usage });
     this.list = createBuffer('visible particles', config.maxParticles * 4, STORAGE);
     this.draw = createBuffer('particle draw', 16, STORAGE | INDIRECT | COPY_DST | COPY_SRC);
-    this.#counts = createBuffer('cell counts', simulation.cellCount * 4, STORAGE | COPY_DST);
+    this.#counts = createBuffer(
+      'cell counts',
+      (simulation.blockTotal * BLOCK_SIZE ** 3 + 2) * 4,
+      STORAGE | COPY_DST,
+    );
 
     const base = [simulation.constantsWgsl, particleWgsl(packed), gridWgsl];
     this.#count = createStage(
@@ -39,7 +43,16 @@ export class VisibleParticles {
       device,
       'select visible',
       [...base, FrameLayout.wgsl, selectVisibleWgsl],
-      [paramsBuffer, particleBuffer, this.#counts, groundBuffer, this.list, this.draw, frameBuffer],
+      [
+        paramsBuffer,
+        particleBuffer,
+        this.#counts,
+        groundBuffer,
+        this.list,
+        this.draw,
+        frameBuffer,
+        simulation.land?.cover ?? groundBuffer,
+      ],
       { hidesBuried: hidesBuried ? 1 : 0 },
     );
   }

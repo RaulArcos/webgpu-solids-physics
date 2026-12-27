@@ -9,8 +9,10 @@ const TYPES = {
   f32: { size: 4, align: 4 },
   u32: { size: 4, align: 4 },
   vec2f: { size: 8, align: 8 },
+  vec2u: { size: 8, align: 8 },
   vec3f: { size: 12, align: 16 },
   vec3u: { size: 12, align: 16 },
+  vec4u: { size: 16, align: 16 },
   vec4f: { size: 16, align: 16 },
   mat3x3f: { size: 48, align: 16 },
   mat4x4f: { size: 64, align: 16 },
@@ -95,7 +97,10 @@ export class StructArray<F extends Fields> {
       const value = values[key];
       const type = this.layout.fields[key];
       if (value === undefined || type === undefined) continue;
-      const target = type === 'u32' || type === 'vec3u' ? this.#uints : this.#floats;
+      const target =
+        type === 'u32' || type === 'vec2u' || type === 'vec3u' || type === 'vec4u'
+          ? this.#uints
+          : this.#floats;
       const offset = (index * this.layout.size + this.layout.offsets[key]) / 4;
       if (typeof value === 'number') target[offset] = value;
       else target.set(value, offset);

@@ -17,13 +17,13 @@ fn vertexMain(
 ) -> HeightVertex {
   let index = visible[instance];
   let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
-  let center = particlePosition(index) * frame.cellSize;
+  let center = particlePosition(index) * frame.cellSize + frame.tankMin;
   // Flying grains would throw shadows as thick as walls.
   let radius = select(0.0, frame.particleRadius, particleDensity(index) > 0.35);
-  let size = frame.tankMax - frame.tankMin;
-  let uv = (center.xz + corner * radius) / size.xz;
+  let place = center.xz + corner * radius - frame.windowMin;
+  let uv = place / (frame.windowMax - frame.windowMin);
   // Higher is nearer, so the depth test keeps the top layer.
-  let depth = clamp(1.0 - center.y / size.y, 0.0, 1.0);
+  let depth = clamp(1.0 - (center.y - frame.tankMin.y) / (frame.tankMax.y - frame.tankMin.y), 0.0, 1.0);
   return HeightVertex(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0), corner, center.y);
 }
 

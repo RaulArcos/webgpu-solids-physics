@@ -64,7 +64,7 @@ export class LightMap {
     });
 
     const frame = { buffer: frameBuffer };
-    const ground = { buffer: simulation.groundBuffer };
+    const ground = { buffer: simulation.land?.cover ?? simulation.groundBuffer };
     const fullscreen = (
       pipeline: RenderPipeline,
       inputs: GPUBindingResource[],

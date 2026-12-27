@@ -14,7 +14,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let first = id.x * PARTICLE_WORDS;
   let position = bitcast<vec3f>(vec3u(source[first], source[first + 1u], source[first + 2u]));
-  let place = atomicAdd(&places[sortKey(cellAt(position))], 1u) * PARTICLE_WORDS;
+  let place = atomicAdd(&places[sortKey(position)], 1u) * PARTICLE_WORDS;
   for (var word = 0u; word < PARTICLE_WORDS; word++) {
     sorted[place + word] = source[first + word];
   }

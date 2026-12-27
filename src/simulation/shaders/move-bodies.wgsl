@@ -18,6 +18,8 @@ const GROUND_FRICTION = 0.8;
 // Cells and radians per substep.
 const MAX_BODY_SPEED = 0.4;
 const MAX_BODY_SPIN = 0.05;
+// How far from its origin a body touches the ground, in metres.
+const BODY_REACH = 2.5;
 
 // Motion of the body, at its centre of mass.
 var<private> center: vec3f;
@@ -44,15 +46,14 @@ fn applyInverseInertia(body: u32, torque: vec3f) -> vec3f {
 }
 
 fn groundAt(position: vec3f) -> f32 {
-  let last = vec2f(params.gridSize.xz) - 1.0;
+  let last = vec2f(params.worldSize.xz) - 1.0;
   let p = clamp(position.xz - 0.5, vec2f(0.0), last);
   let low = vec2u(p);
   let high = min(low + 1u, vec2u(last));
   let f = p - vec2f(low);
-  let width = params.gridSize.x;
   return mix(
-    mix(ground[low.x + width * low.y].x, ground[high.x + width * low.y].x, f.x),
-    mix(ground[low.x + width * high.y].x, ground[high.x + width * high.y].x, f.x),
+    mix(ground[columnIndex(low)][BODY_GROUND], ground[columnIndex(vec2u(high.x, low.y))][BODY_GROUND], f.x),
+    mix(ground[columnIndex(vec2u(low.x, high.y))][BODY_GROUND], ground[columnIndex(high)][BODY_GROUND], f.x),
     f.y,
   );
 }
@@ -105,7 +106,7 @@ fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
 fn standOnGround(body: u32, part: u32) {
   let middle = colliders[part].center;
   let radius = colliders[part].radius;
-  let size = vec3f(params.gridSize);
+  let size = vec3f(params.worldSize);
   let isNearWall = any(middle.xz - radius < vec2f(0.0)) || any(middle.xz + radius > size.xz);
   // Slopes can be higher next to the middle than below it.
   if (!isNearWall && middle.y - 2.5 * radius > groundAt(middle)) {
@@ -162,6 +163,25 @@ fn advancePart(index: u32) {
   attachments[index].heldRotation = turn(held, around);
   partVelocity[index] = rotate(orientation, step);
   partSpin[index] = rotate(orientation, around);
+}
+
+// Holds a body in place while the window is elsewhere.
+fn freezeBody(body: u32) {
+  bodies[body].velocity = vec3f(0.0);
+  bodies[body].spin = vec3f(0.0);
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (attachments[i].body == body + 1u) {
+      colliders[i].velocity = vec3f(0.0);
+      colliders[i].angularVelocity = vec3f(0.0);
+    }
+  }
+}
+
+// Whether the grid covers a body and everything around it that could hold it up.
+fn isBodyCovered(position: vec3f) -> bool {
+  let margin = vec3f(f32(2u * BLOCK_SIZE) + BODY_REACH / params.cellSize, 0.0, 0.0);
+  return isCovered(cellAt(position - margin)) && isCovered(cellAt(position + margin)) &&
+    isCovered(cellAt(position - margin.yyx)) && isCovered(cellAt(position + margin.yyx));
 }
 
 fn moveBody(body: u32) {
@@ -221,8 +241,13 @@ fn main() {
     }
   }
   for (var body = 0u; body < MAX_BODIES; body++) {
-    if (bodies[body].inverseMass > 0.0) {
+    if (bodies[body].inverseMass <= 0.0) {
+      continue;
+    }
+    if (isBodyCovered(bodies[body].position)) {
       moveBody(body);
+    } else {
+      freezeBody(body);
     }
   }
   let share = 1.0 - exp(-params.timeStep / LOAD_SECONDS);

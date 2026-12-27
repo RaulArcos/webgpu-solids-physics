@@ -9,6 +9,9 @@
 @group(0) @binding(5) var<storage, read_write> draw: array<atomic<u32>, 4>;
 @group(0) @binding(6) var<uniform> frame: Frame;
 
+// Only with living ground.
+@group(0) @binding(7) var<storage, read> cover: array<vec2f>;
+
 override hidesBuried: bool = true;
 
 // Fewer than this and there may be a hole to look through.
@@ -19,12 +22,12 @@ fn isFull(cell: vec3i) -> bool {
   if (cell.y < 0) {
     return true;
   }
-  if (any(cell < vec3i(0)) || any(cell >= vec3i(params.gridSize))) {
+  if (any(cell < vec3i(0)) || any(cell >= vec3i(params.worldSize)) || !isCovered(vec3u(cell))) {
     return false;
   }
   let inside = vec3u(cell);
-  return counts[cellIndex(inside)] >= FULL_CELL ||
-    f32(cell.y) + 0.5 < ground[inside.x + params.gridSize.x * inside.z].x;
+  return counts[sortKey(vec3f(inside) + 0.5)] >= FULL_CELL ||
+    f32(cell.y) + 0.5 < ground[columnIndex(inside.xz)].x;
 }
 
 fn isBuried(position: vec3f) -> bool {
@@ -36,9 +39,39 @@ fn isBuried(position: vec3f) -> bool {
     isFull(cell + vec3i(towards.x, 0, 0)) && isFull(cell + vec3i(0, 0, towards.z));
 }
 
+// Everything in the grid is always drawn, since it throws shadows.
+fn isInView(position: vec3f) -> bool {
+  let place = frame.view * vec4f(position * frame.cellSize + frame.tankMin, 1.0);
+  let clip = frame.projection * place;
+  return clip.w > 0.0 && all(abs(clip.xy) < vec2f(clip.w + 2.0 * frame.particleRadius));
+}
+
+// Whether it is part of ground that is drawn as a surface. Next to a hole, its sides have to show.
+fn isBelowSurface(position: vec3f) -> bool {
+  let column = vec2i(cellAt(position).xz);
+  for (var i = 0; i < 9; i++) {
+    let other = vec3u(vec3i(column.x + 2 * (i % 3) - 2, 0, column.y + 2 * (i / 3) - 2));
+    if (!isCovered(other) || cover[columnIndex(other.xz)].x < 0.0) {
+      return false;
+    }
+  }
+  return position.y < cover[columnIndex(vec2u(column))].x + SURFACE_MARGIN;
+}
+const SURFACE_MARGIN = 0.5;
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= params.particleCount) {
+    return;
+  }
+  if (LIVING && particlePosition(id.x).x <= 0.0) {
+    return;
+  }
+  if (WINDOWED && !isCovered(cellAt(particlePosition(id.x))) &&
+    !isInView(particlePosition(id.x))) {
+    return;
+  }
+  if (LIVING && isBelowSurface(particlePosition(id.x))) {
     return;
   }
   if (hidesBuried && isBuried(particlePosition(id.x))) {

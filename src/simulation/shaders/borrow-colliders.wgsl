@@ -9,6 +9,7 @@
 // Poses for the models that move with them.
 @group(0) @binding(3) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(4) var<storage, read_write> turn: u32;
+@group(0) @binding(5) var<uniform> params: SimulationParams;
 
 // Substeps of the grains in one of the water.
 override steps: u32 = 1;
@@ -22,10 +23,11 @@ fn main() {
     let own = FIRST_BORROWED + i;
     let role = roles[i];
     let collider = loadCollider(i);
-    let center = collider.center + collider.velocity * done;
+    let center = collider.center + params.borrowedShift + collider.velocity * done;
     bodies[MAX_BODIES + i].position = center;
     bodies[MAX_BODIES + i].rotation = collider.rotation;
     bodies[MAX_BODIES + i].velocity = collider.velocity * pace;
+    bodies[MAX_BODIES + i].lift = collider.lift;
     grainColliders[own].shape = select(role, collider.shape, role == ROLE_SAME);
     grainColliders[own].center = center;
     grainColliders[own].extent = collider.extent;

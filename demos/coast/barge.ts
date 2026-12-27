@@ -10,6 +10,18 @@ import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import type { Box, Obstacle } from '../excavator/skip';
 import { BERTH, DRAUGHT, HULL, QUAY, SEA_LEVEL } from './landscape';
 
+/** Where a barge is, if that is not the coast. */
+export interface Waters {
+  readonly berth: readonly [x: number, z: number];
+  readonly seaLevel: number;
+  /** Height of the land and the bottom of the sea, which it can run aground on. */
+  readonly ground?: (x: number, z: number) => number;
+  /** Of the engine in newtons. */
+  readonly thrust?: number;
+  /** m/s that the skipper keeps to, 3.2 by default. Much faster, the bow wave comes over the bow. */
+  readonly topSpeed?: number;
+}
+
 /** What the skipper does, each from -1 to 1. */
 export interface Helm {
   /** Ahead. */
@@ -25,12 +37,24 @@ const CABIN = { x: -3.1, from: 1.75, to: 3.35, length: 1.3 } as const;
 
 const GRAVITY = 9.81;
 const THRUST = 26_000;
+const TOP_SPEED = 3.2;
 const STEERING = 42_000;
+/**
+ * A real barge has a sloping bow that rides up on the water ahead. The hull that the water feels is a
+ * plain box, which would dig itself in. In N at 1 m/s, growing with the square of the speed.
+ */
+const BOW_LIFT = 1_500;
+/** m/s from which it lifts no more. */
+const MOST_LIFT_SPEED = 4;
 /** The mooring lines, in N/m and N per m/s. */
 const LINE_STIFFNESS = 60_000;
 const LINE_DAMPING = 16_000;
 const FENDER_STIFFNESS = 60_000;
 const FENDER_DAMPING = 14_000;
+/** Metres of the hull in the ground at which the engine cannot push it any further. */
+const DEEPLY_AGROUND = 0.3;
+/** Metres of rise per metre. Anything steeper is a wall. */
+const STEEPEST_GROUND = 0.95;
 /**
  * Seconds per frame up to which lines and fenders have their full strength. They act on a position
  * from a few frames ago. The longer that is, the softer they must be, or they rock the boat.
@@ -44,28 +68,38 @@ const WEIGHING_SECONDS = 2;
 
 /** An open steel box that floats, with an engine: a cargo boat to pour things into. */
 export class Barge implements Obstacle {
-  readonly collider: BoxCollider = {
-    shape: 'box',
-    position: [BERTH[0], SEA_LEVEL - DRAUGHT + HULL[1] / 2, BERTH[1]],
-    rotation: [0, 0, 0, 1],
-    size: HULL,
-    density: DENSITY,
-    hollow: true,
-    visible: false,
-  };
-  readonly model: Model = { mesh: drawBarge(), body: this.collider };
+  readonly collider: BoxCollider;
+  readonly model: Model;
   readonly min: Vec3 = [-HULL[0] / 2, -HULL[1] / 2, -HULL[2] / 2];
   readonly max: Vec3 = [HULL[0] / 2, HULL[1] / 2, HULL[2] / 2];
   readonly walls: readonly Box[];
   moored = true;
-  #last: Vec3 = this.collider.position;
+  readonly #waters: Waters;
+  readonly #thrust: number;
+  #last: Vec3;
   #velocity: Vec3 = [0, 0, 0];
+  /** How badly the stern and the bow are stuck, from 0. */
+  #aground: [stern: number, bow: number] = [0, 0];
   #idle = 0;
   #cargo = 0;
   /** Average seconds per frame. */
   #frame = FULL_STRENGTH_FRAME;
 
-  constructor() {
+  constructor(waters: Waters = { berth: BERTH, seaLevel: SEA_LEVEL }) {
+    const { berth, seaLevel, thrust = THRUST } = waters;
+    this.#waters = waters;
+    this.#thrust = thrust;
+    this.collider = {
+      shape: 'box',
+      position: [berth[0], seaLevel - DRAUGHT + HULL[1] / 2, berth[1]],
+      rotation: [0, 0, 0, 1],
+      size: HULL,
+      density: DENSITY,
+      hollow: true,
+      visible: false,
+    };
+    this.model = { mesh: drawBarge(), body: this.collider };
+    this.#last = this.collider.position;
     const [w, h, d] = this.max;
     const wall = (min: Vec3, max: Vec3): Box => ({ min, max });
     this.walls = [
@@ -103,10 +137,19 @@ export class Barge implements Obstacle {
     return rotateVector([-qx, -qy, -qz, qw], [point[0] - x, point[1] - y, point[2] - z]);
   }
 
+  /**
+   * Holds it in place, or lets go of it again. What it carries stays where it is outside of the part of
+   * a large world that is simulated, so it has to stay there with it.
+   */
+  hold(on: boolean): void {
+    this.collider.density = on ? undefined : DENSITY;
+  }
+
   reset(): void {
     this.moored = true;
     this.#cargo = this.#idle = 0;
     this.#velocity = [0, 0, 0];
+    this.#aground = [0, 0];
     this.#last = this.collider.position;
   }
 
@@ -114,6 +157,7 @@ export class Barge implements Obstacle {
   update({ throttle, rudder }: Helm, weight: number, elapsed: number): void {
     if (elapsed <= 0) return;
     const { position } = this.collider;
+    const { berth } = this.#waters;
     this.#frame += (elapsed - this.#frame) * 0.1;
     const damping = Math.min(FULL_STRENGTH_FRAME / this.#frame, 1);
     const stiffness = damping ** 2;
@@ -128,7 +172,7 @@ export class Barge implements Obstacle {
 
     const isDriven = throttle !== 0 || rudder !== 0;
     this.#idle = isDriven ? 0 : this.#idle + elapsed;
-    const away = Math.hypot(position[0] - BERTH[0], position[2] - BERTH[1]);
+    const away = Math.hypot(position[0] - berth[0], position[2] - berth[1]);
     if (isDriven) this.moored = false;
     else if (this.#idle > TIE_UP_SECONDS && away < BERTH_REACH && Math.abs(this.heading) < 0.35) {
       this.moored = true;
@@ -136,24 +180,89 @@ export class Barge implements Obstacle {
 
     const ahead = rotateVector(this.#rotation, [1, 0, 0]);
     const [vx, , vz] = this.#velocity;
-    let force: [number, number, number] = [
-      ahead[0] * throttle * THRUST,
-      0,
-      ahead[2] * throttle * THRUST,
-    ];
+    // Aground, it can only get back the way it came.
+    const { topSpeed = TOP_SPEED } = this.#waters;
+    const governor = Math.min(Math.max((topSpeed - this.speed) / 0.5, 0), 1);
+    const power =
+      throttle * this.#thrust * governor * Math.max(1 - this.#aground[throttle < 0 ? 0 : 1], 0);
+    let force: [number, number, number] = [ahead[0] * power, 0, ahead[2] * power];
     // The rudder needs water running past it, but the bow thruster helps when there is none.
     let turning = rudder * STEERING * (0.6 + 0.4 * Math.min(this.speed, 1));
     if (this.moored) {
       force = [
-        (BERTH[0] - position[0]) * LINE_STIFFNESS * stiffness - vx * LINE_DAMPING * damping,
+        (berth[0] - position[0]) * LINE_STIFFNESS * stiffness - vx * LINE_DAMPING * damping,
         0,
-        (BERTH[1] - position[2]) * LINE_STIFFNESS * stiffness - vz * LINE_DAMPING * damping,
+        (berth[1] - position[2]) * LINE_STIFFNESS * stiffness - vz * LINE_DAMPING * damping,
       ];
       turning = -this.heading * 60_000 * stiffness;
     }
-    turning += this.#fend(force, stiffness, damping);
+    const running = Math.min(Math.max(ahead[0] * vx + ahead[2] * vz, 0), MOST_LIFT_SPEED);
+    const lift = BOW_LIFT * running ** 2;
+    const bow = HULL[0] / 2;
+    force[1] += lift;
+    const torque: [number, number, number] = [
+      -ahead[2] * bow * lift,
+      turning,
+      ahead[0] * bow * lift,
+    ];
+    const { ground } = this.#waters;
+    if (ground) this.#touchGround(ground, force, torque, stiffness, damping);
+    else torque[1] += this.#fend(force, stiffness, damping);
     this.collider.force = force;
-    this.collider.torque = [0, turning, 0];
+    this.collider.torque = torque;
+  }
+
+  /**
+   * Holds it up where there is less water than it needs, and pushes it back from walls. Solids only feel
+   * the water otherwise, so a boat on a beach would fall through it.
+   */
+  #touchGround(
+    ground: (x: number, z: number) => number,
+    force: [number, number, number],
+    torque: [number, number, number],
+    stiffness: number,
+    damping: number,
+  ): void {
+    const [x, y, z] = this.collider.position;
+    this.#aground = [0, 0];
+    for (const along of [-1, -0.4, 0.4, 1]) {
+      for (const side of [-1, 1]) {
+        const arm = rotateVector(this.#rotation, [
+          (along * HULL[0]) / 2,
+          -HULL[1] / 2,
+          (side * HULL[2]) / 2,
+        ]);
+        const [px, pz] = [x + arm[0], z + arm[2]];
+        const depth = Math.min(ground(px, pz) - y - arm[1], 1);
+        if (depth <= 0) continue;
+        const end = along < 0 ? 0 : 1;
+        this.#aground[end] = Math.max(this.#aground[end], depth / DEEPLY_AGROUND);
+        const reach = 0.8;
+        const slopeX = (ground(px + reach, pz) - ground(px - reach, pz)) / (2 * reach);
+        const slopeZ = (ground(px, pz + reach) - ground(px, pz - reach)) / (2 * reach);
+        const isWall = Math.hypot(slopeX, slopeZ) > STEEPEST_GROUND;
+        const size = Math.hypot(slopeX, isWall ? 0 : 1, slopeZ);
+        const normal: Vec3 = [-slopeX / size, isWall ? 0 : 1 / size, -slopeZ / size];
+        const [vx, vy, vz] = this.#velocity;
+        const away = vx * normal[0] + vy * normal[1] + vz * normal[2];
+        const push = Math.max(
+          depth * FENDER_STIFFNESS * stiffness - (away * FENDER_DAMPING * damping) / 2,
+          0,
+        );
+        const drag = isWall ? 0 : (FENDER_DAMPING * damping) / 4;
+        const pull: Vec3 = [
+          normal[0] * push - vx * drag,
+          normal[1] * push,
+          normal[2] * push - vz * drag,
+        ];
+        force[0] += pull[0];
+        force[1] += pull[1];
+        force[2] += pull[2];
+        torque[0] += arm[1] * pull[2] - arm[2] * pull[1];
+        torque[1] += arm[2] * pull[0] - arm[0] * pull[2];
+        torque[2] += arm[0] * pull[1] - arm[1] * pull[0];
+      }
+    }
   }
 
   /** The fenders along the quay. Solids pass through each other otherwise. Returns the turning force. */
@@ -188,7 +297,7 @@ const GLASS: Finish = ['#22323c', 1];
 const DARK: Finish = ['#2b2e31', 0.2];
 const LAMP: Finish = ['#ffd257', 0.9];
 
-function drawBarge(): Mesh {
+export function drawBarge(): Mesh {
   const mesh = new MeshBuilder();
   const [w, h, d] = [HULL[0] / 2, HULL[1] / 2, HULL[2] / 2];
   mesh.box([0, -h + WALL / 2, 0], [2 * w, WALL, 2 * d], HOLD);

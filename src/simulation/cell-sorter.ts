@@ -45,7 +45,8 @@ export class CellSorter {
       usage: STORAGE | COPY_SRC,
     });
 
-    const lengths = [blocks * BLOCK_SIZE ** 3];
+    // One more each for what the grid does not cover and for places that are not in use.
+    const lengths = [blocks * BLOCK_SIZE ** 3 + 2];
     while (lengths.at(-1)! > 1) lengths.push(Math.ceil(lengths.at(-1)! / RUN));
     for (const length of lengths) {
       this.#levels.push(

@@ -27,4 +27,12 @@ export const FrameLayout = defineStruct('Frame', {
   resolution: 'vec2f',
   /** m/s in one cell per substep. */
   speedUnit: 'f32',
+  /** Colliders with thin walls, as their slot plus 1, or 0 for none. */
+  thinWalls: 'vec4u',
+  /** What the grid covers, which is all of the tank unless it is a window onto it. */
+  windowMin: 'vec2f',
+  windowMax: 'vec2f',
+  /** Cells of the grid along x and z. */
+  gridSize: 'vec2u',
+  isWindowed: 'u32',
 });

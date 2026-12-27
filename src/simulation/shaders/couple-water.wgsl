@@ -26,8 +26,9 @@ const MOST_SOLID = 0.65;
 // Share of solid in a resting bed, where `params.drag` holds.
 const PACKED = 0.6;
 
+// `cell` is where it is stored, which is the same in both grids.
 fn couple(cell: vec3u) {
-  let index = cellIndex(cell);
+  let index = cell.x + params.gridSize.x * (cell.y + params.gridSize.y * cell.z);
   var water = waterGrid[index];
   let wet = min(water.w / PARTICLES_PER_CELL, 1.0);
   moisture[index] = wet;
@@ -49,7 +50,7 @@ fn couple(cell: vec3u) {
   // Water squeezes slowly through a bed but hardly notices a few loose grains. Without this, the
   // thin edge of a bed would stop the water that runs over it.
   let drag = params.drag * pow(solid / PACKED, 3.0);
-  let block = blockOf(cell);
+  let block = blockIndex(cell / BLOCK_SIZE);
   if (blockStates[block] == ASLEEP) {
     if (!isLast) {
       return;

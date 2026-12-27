@@ -15,7 +15,7 @@
 // Alpha is 1 for those that are not drawn.
 @group(0) @binding(9) var<uniform> colliderColors: array<vec4f, MAX_COLLIDERS>;
 @group(0) @binding(10) var<uniform> shadowFrame: ShadowFrame;
-@group(0) @binding(11) var modelShadows: texture_depth_2d;
+@group(0) @binding(11) var modelShadows: texture_depth_2d_array;
 @group(0) @binding(12) var shadowSampler: sampler_comparison;
 // From the camera plane, in metres. 0 where there is no model.
 @group(0) @binding(13) var modelDistance: texture_2d<f32>;
@@ -25,6 +25,7 @@
 
 const GROUND_STEPS = 48;
 const GROUND_REFINEMENTS = 5;
+const LAND_VARIATION = 0.32;
 
 struct Grains {
   // Along the ray, in metres. NO_HIT for none.
@@ -160,7 +161,8 @@ fn lookOfParticle(index: u32, material: Material, point: vec3f, pixelSize: f32) 
 
 fn traceGround(direction: vec3f, limit: f32) -> Grains {
   let miss = Grains(NO_HIT, vec3f(0.0));
-  if (frame.hasGround == 0u) {
+  // Around a window, the land has to be drawn as a model.
+  if (frame.hasGround == 0u || frame.isWindowed == 1u) {
     return miss;
   }
   let origin = frame.cameraPosition;
@@ -213,7 +215,7 @@ fn traceGround(direction: vec3f, limit: f32) -> Grains {
     return miss;
   }
   let cell = vec2u(clamp((point.xz - frame.tankMin.xz) / frame.cellSize, vec2f(0.0), grid - 1.0));
-  let material = materials[u32(ground[cell.x + u32(grid.x) * cell.y].y)];
+  let material = materials[u32(ground[groundIndex(cell)].y)];
   let pixel = distance * 2.0 * length(frame.cameraUp) / frame.resolution.y;
   let look = grainLook(material, point, pixel);
   let rough = roughen(normal, look.tilt);
@@ -258,6 +260,17 @@ fn shadeModel(pixel: vec2i, point: vec3f, direction: vec3f) -> vec3f {
   let normal = normalize(textureLoad(modelNormal, pixel, 0).xyz);
   let albedo = decodeSrgb(look.rgb);
   let shine = look.a;
+  let grain = textureLoad(modelNormal, pixel, 0).w;
+  if (grain > 0.0) {
+    // Land. What makes other things shine makes it wet.
+    let size = distance(point, frame.cameraPosition) * 2.0 * length(frame.cameraUp) /
+      frame.resolution.y;
+    var material = materials[0];
+    material.grainSize = grain;
+    material.variation = LAND_VARIATION;
+    let pattern = grainLook(material, point, size);
+    return shadeGrains(albedo * pattern.tint, shine, point, roughen(normal, pattern.tilt), direction);
+  }
   let light = lightAt(point, normal);
   let ambient = mix(vec3f(0.24, 0.22, 0.2), vec3f(0.46, 0.5, 0.56), normal.y * 0.5 + 0.5);
   let lit = albedo * (ambient * light.sky + 0.8 * light.sun * SUN_COLOR);

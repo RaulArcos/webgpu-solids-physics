@@ -45,6 +45,8 @@
     "build": "vite build && tsc -p tsconfig.build.json",
     "build:demos": "vite build --config vite.demos.config.ts",
     "build:coast": "vite build --config vite.coast.config.ts",
+    "build:island": "vite build --config vite.island.config.ts",
+    "build:testzone": "vite build --config vite.testzone.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",

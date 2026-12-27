@@ -71,6 +71,11 @@ export interface SharedGrid {
   /** Seconds. */
   readonly timeStep: number;
   readonly gridSize: Vec3;
+  /**
+   * Size of the tank in cells, when the grid is only a window that moves through it. Otherwise it
+   * covers all of the tank.
+   */
+  readonly worldSize?: Vec3;
   /** Joins the two ends of the tank along x. */
   readonly isLooped?: boolean;
 }
@@ -82,6 +87,8 @@ export interface SimulationConfig extends Required<SharedGrid> {
   readonly maxParticles: number;
   /** P-wave modulus per unit of density, in solver units: cells and substeps. */
   readonly stiffness: number;
+  /** Whether the grid is only a window onto the tank. */
+  readonly isWindowed: boolean;
 }
 
 export function createSimulationConfig(options: SimulationOptions): SimulationConfig {
@@ -153,6 +160,8 @@ export function completeConfig(
   return {
     ...grid,
     isLooped: grid.isLooped ?? false,
+    worldSize: grid.worldSize ?? grid.gridSize,
+    isWindowed: grid.worldSize !== undefined,
     particleSpacing: grid.cellSize / Math.cbrt(PARTICLES_PER_CELL),
     maxParticles: Math.min(Math.ceil(x * y * z * PARTICLES_PER_CELL * maxFill), DISPATCH_LIMIT),
     stiffness: checkStepMargin(stepMargin) ** 2,

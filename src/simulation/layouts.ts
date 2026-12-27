@@ -41,6 +41,13 @@ export const SimulationParams = defineStruct('SimulationParams', {
   drag: 'f32',
   /** Speed of water that wakes up resting grains, in substeps of the water. */
   erosionSpeed: 'f32',
+  /** Size of the whole tank in cells. The same as the grid unless that is only a window onto it. */
+  worldSize: 'vec3u',
+  /** Lowest cell of the tank that the grid covers, now and before the window moved. */
+  windowOrigin: 'vec3u',
+  previousOrigin: 'vec3u',
+  /** Cells from the corner that the other engine counts from to that of the tank. */
+  borrowedShift: 'vec3f',
 });
 
 /** A particle at full precision. `packed-particle.wgsl` has the small version. */
@@ -148,6 +155,8 @@ export const BodyLayout = defineStruct('Body', {
   inverseInertia: 'mat3x3f',
   push: 'vec3f',
   twist: 'vec3f',
+  /** Waves that only what is drawn moves with: their height in cells and their slope along x and z. */
+  lift: 'vec3f',
 });
 
 export const MAX_BODIES = 8;
@@ -205,3 +214,48 @@ export const grainColliderWgsl = ColliderLayout.wgsl.replace(
 );
 export const attachmentWgsl = AttachmentLayout.wgsl;
 export const bodyWgsl = `${BodyLayout.wgsl}const MAX_BODIES = ${MAX_BODIES};\n`;
+
+/** What the shaders of the living ground share. Lengths are in cells, from the corner of the world. */
+export const LandLayout = defineStruct('Land', {
+  /** Middle of the part that is loose, and how far it goes to each side: ground comes loose up to here. */
+  focus: 'vec2f',
+  reach: 'f32',
+  /** And turns firm again from here on. */
+  release: 'f32',
+  seaLevel: 'f32',
+  /** How far machines sink into loose ground at most. */
+  give: 'f32',
+  holdCount: 'u32',
+  /** Most particles. */
+  capacity: 'u32',
+  /** Where the window goes right after this survey. */
+  nextOrigin: 'vec3u',
+  /** Index of the material that is firm for good, or more than there are. */
+  pavement: 'u32',
+  /** Metres that the line along its edge is wide. */
+  edgeLine: 'f32',
+  /** Picture of the seabed: the corner of its first pixel, and how much each covers. */
+  seabedCorner: 'vec2f',
+  /** The pixels to draw: the first, and how many. */
+  seabedFirst: 'vec2u',
+  seabedSize: 'vec2u',
+  seabedPixel: 'f32',
+  /** The survey that the world starts from, with the middle of its first point at the corner. */
+  surveyPixel: 'f32',
+  surveyCorner: 'vec2f',
+  surveySize: 'vec2u',
+  /** What each of the materials starts with. */
+  wetnessLow: 'vec4f',
+  wetnessHigh: 'vec4f',
+});
+
+/** A box that belongs to a solid. What is in it never becomes part of the ground. */
+export const HoldLayout = defineStruct('Hold', {
+  low: 'vec3f',
+  collider: 'u32',
+  high: 'vec3f',
+});
+
+export const MAX_HOLDS = 4;
+
+export const holdsWgsl = `${HoldLayout.wgsl}const MAX_HOLDS = ${MAX_HOLDS};\n`;

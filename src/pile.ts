@@ -43,6 +43,11 @@ export interface PileOptions {
    */
   fill?: number | readonly Fill[];
   /**
+   * Solid ground that nothing can dig into, as a height in metres and the material it looks like.
+   * Fills start on top of it. Replaces the one that `performance.focus` works out.
+   */
+  ground?: (x: number, z: number) => { readonly height: number; readonly material?: string };
+  /**
    * Most material the tank can ever hold, as a share of its volume. Emitters stop when it is
    * reached.
    */
@@ -110,7 +115,13 @@ export class Pile {
     const { volume, height } = measureLayers(this.layers);
     this.height = height;
     this.share = volume / (tank.width * tank.height * tank.depth);
-    this.ground = performance.focus && groundBelow(this.layers, performance.focus);
+    const { ground } = options;
+    this.ground = ground
+      ? (x, z) => {
+          const { height, material: name } = ground(x, z);
+          return { height, material: this.materialIndex(name) };
+        }
+      : performance.focus && groundBelow(this.layers, performance.focus);
   }
 
   get maxFill(): number {
@@ -128,7 +139,10 @@ export class Pile {
     device: GPUDevice,
     config: SimulationConfig,
     gravity: Vec3,
-    coupling: Pick<SolverOptions, 'shared' | 'stepsPerWaterStep' | 'seepage' | 'erosionSpeed'> = {},
+    coupling: Pick<
+      SolverOptions,
+      'shared' | 'stepsPerWaterStep' | 'seepage' | 'erosionSpeed' | 'land' | 'seabed'
+    > = {},
   ): GranularSimulation {
     const { sleep, sleepSpeed, activeLists, sortEvery, packParticles } = this.#performance;
     const seeds = seedLayers(this.layers, config.particleSpacing, createRandom(1), this.ground);

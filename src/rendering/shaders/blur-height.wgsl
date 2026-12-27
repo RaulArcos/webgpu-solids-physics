@@ -15,8 +15,8 @@ fn heightAt(pixel: vec2i, size: vec2i) -> f32 {
   if (frame.hasGround == 0u || directionX == 0) {
     return height;
   }
-  let across = frame.tankMax.xz - frame.tankMin.xz;
-  let point = frame.tankMin.xz + (vec2f(inside) + 0.5) / vec2f(size) * across;
+  let across = frame.windowMax - frame.windowMin;
+  let point = frame.windowMin + (vec2f(inside) + 0.5) / vec2f(size) * across;
   return max(height, groundHeight(point, gridSizeAcross()));
 }
 

@@ -131,18 +131,88 @@ fn settle(particle: ptr<function, Particle>, material: Material, change: vec3f) 
   (*particle).affineZ *= kept;
 }
 
+// Cells.
+const WALL_HEIGHT = 1.5;
+
 fn groundAt(position: vec3f) -> f32 {
-  let last = vec2f(params.gridSize.xz) - 1.0;
+  let last = vec2f(params.worldSize.xz) - 1.0;
   let p = clamp(position.xz - 0.5, vec2f(0.0), last);
   let low = vec2u(p);
   let high = min(low + 1u, vec2u(last));
   let f = p - vec2f(low);
-  let width = params.gridSize.x;
-  return mix(
-    mix(ground[low.x + width * low.y].x, ground[high.x + width * low.y].x, f.x),
-    mix(ground[low.x + width * high.y].x, ground[high.x + width * high.y].x, f.x),
-    f.y,
+  var heights = vec4f(
+    ground[columnIndex(low)].x,
+    ground[columnIndex(vec2u(high.x, low.y))].x,
+    ground[columnIndex(vec2u(low.x, high.y))].x,
+    ground[columnIndex(high)].x,
   );
+  if (LIVING) {
+    // Firm ground can stand next to loose ground like a wall, which nothing slides up.
+    let own = ground[columnIndex(cellAt(position).xz)].x;
+    heights = select(heights, vec4f(own), heights > vec4f(own + WALL_HEIGHT));
+  }
+  return mix(mix(heights.x, heights.y, f.x), mix(heights.z, heights.w, f.x), f.y);
+}
+
+// Cells from a wall up to which its nodes are among those that a grain reads.
+const WALL_REACH = 2.0;
+
+struct ThinWall {
+  collider: u32,
+  // Away from the wall, on the side of the grain.
+  normal: vec3f,
+}
+
+// The nearest bucket or container, or MAX_COLLIDERS for none.
+fn wallAt(position: vec3f) -> ThinWall {
+  var wall = ThinWall(MAX_COLLIDERS, vec3f(0.0));
+  var nearest = WALL_REACH;
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    let shape = colliders[i].shape;
+    if (shape != SHAPE_BUCKET && shape != SHAPE_CONTAINER) {
+      continue;
+    }
+    let surface = colliderSurface(loadCollider(i), position);
+    if (surface.distance < nearest) {
+      nearest = surface.distance;
+      wall = ThinWall(i, surface.normal);
+    }
+  }
+  return wall;
+}
+
+struct Motion {
+  velocity: vec3f,
+  affine: mat3x3f,
+}
+
+// What the grid says without the nodes in a wall that hold the material on its other side. Otherwise
+// a bucket would carry along the soil below it. Those nodes count as moving like the rest.
+fn motionBeside(wall: ThinWall, kernel: Kernel, position: vec3f, free: vec3f) -> Motion {
+  let collider = loadCollider(wall.collider);
+  let base = vec3f(kernel.base) + 0.5;
+  var velocity = vec3f(0.0);
+  var affine = mat3x3f();
+  var share = 0.0;
+  var lever = vec3f(0.0);
+  for (var i = 0; i < 27; i++) {
+    let place = vec3i(i % 3, (i / 3) % 3, i / 9);
+    let weight = kernel.weights[place.x].x * kernel.weights[place.y].y * kernel.weights[place.z].z;
+    let toNode = vec3f(place - 1) - kernel.fraction;
+    let surface = colliderSurface(collider, base + vec3f(place));
+    if (surface.distance < 0.0 && dot(surface.normal, wall.normal) < 0.0) {
+      lever += weight * toNode;
+      continue;
+    }
+    let node = nodeAt(kernel.base + place);
+    let weighted = grid[node.index].xyz * node.mirror * weight;
+    velocity += weighted;
+    affine += mat3x3f(weighted * toNode.x, weighted * toNode.y, weighted * toNode.z);
+    share += weight;
+  }
+  velocity = select(free, velocity / max(share, 1e-6), share > 0.02);
+  affine += mat3x3f(velocity * lever.x, velocity * lever.y, velocity * lever.z);
+  return Motion(velocity, affine);
 }
 
 @compute @workgroup_size(64)
@@ -155,8 +225,9 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
   if (index >= params.particleCount) {
     return;
   }
-  let block = blockOf(cellAt(particlePosition(index)));
-  if (blockStates[block] != AWAKE) {
+  let cell = cellAt(particlePosition(index));
+  let block = blockOf(cell);
+  if (blockStates[block] != AWAKE || !isCovered(cell)) {
     return;
   }
   var particle = loadParticle(index);
@@ -182,8 +253,14 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
       }
     }
   }
-  affine *= 4.0;
   let oldVelocity = particle.velocity;
+  let wall = wallAt(particle.position);
+  if (wall.collider < MAX_COLLIDERS) {
+    let motion = motionBeside(wall, kernel, particle.position, oldVelocity + params.gravity);
+    velocity = motion.velocity;
+    affine = motion.affine;
+  }
+  affine *= 4.0;
   particle.velocity = velocity;
   particle.affineX = affine[0];
   particle.affineY = affine[1];
@@ -195,7 +272,7 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
   let restingSpeed = params.sleepSpeed * select(1.0, 1.0 + ROCKING * soaked, isBed);
   if (length(velocity) > restingSpeed) {
     let restless = atomicLoad(&restlessness[block]);
-    if ((restless & ~TOUCHED) < params.sleepDelay) {
+    if ((restless & RESTLESS) < params.sleepDelay) {
       atomicStore(&restlessness[block], (restless & TOUCHED) | params.sleepDelay);
     }
   }
@@ -218,7 +295,10 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
     let width = f32(params.gridSize.x);
     position.x -= width * floor(position.x / width);
   }
+  if (LIVING && ground[columnIndex(cellAt(position).xz)].x > position.y + WALL_HEIGHT) {
+    position = vec3f(particle.position.x, position.y, particle.position.z);
+  }
   position.y = max(position.y, groundAt(position));
-  particle.position = clamp(position, vec3f(WALL_MARGIN), vec3f(params.gridSize) - WALL_MARGIN);
+  particle.position = clamp(position, vec3f(WALL_MARGIN), vec3f(params.worldSize) - WALL_MARGIN);
   storeParticle(index, particle);
 }

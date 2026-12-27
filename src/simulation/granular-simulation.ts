@@ -1,4 +1,5 @@
 import { ActiveWork, LISTING_BYTES, listingWgsl } from './active-work';
+import { SolidsError } from '../errors';
 import { StructArray } from '../gpu/struct';
 import type { StageTimings } from '../gpu/timings';
 import { scale, type Vec3 } from '../math/vec3';
@@ -27,6 +28,7 @@ import {
   storeColliderWgsl,
 } from './layouts';
 import type { Posed } from './body-set';
+import { LivingLand, type HeldBox, type LandOptions, type SeabedPicture } from './living-land';
 import { SHAPE_IDS } from './collider';
 import { toSolverMaterial, type Material } from './material';
 import type { Ground, Seeds } from './seeding';
@@ -35,6 +37,7 @@ import beltWgsl from './shaders/belt.wgsl?raw';
 import borrowCollidersWgsl from './shaders/borrow-colliders.wgsl?raw';
 import colliderWgsl from './shaders/collider.wgsl?raw';
 import coupleWaterWgsl from './shaders/couple-water.wgsl?raw';
+import enterBlocksWgsl from './shaders/enter-blocks.wgsl?raw';
 import disturbBlocksWgsl from './shaders/disturb-blocks.wgsl?raw';
 import gridToParticlesWgsl from './shaders/grid-to-particles.wgsl?raw';
 import gridWgsl from './shaders/grid.wgsl?raw';
@@ -46,6 +49,7 @@ import reactionWgsl from './shaders/reaction.wgsl?raw';
 import returnReactionsWgsl from './shaders/return-reactions.wgsl?raw';
 import sleepBlocksWgsl from './shaders/sleep-blocks.wgsl?raw';
 import takeReactionWgsl from './shaders/take-reaction.wgsl?raw';
+import windowEdgeWgsl from './shaders/window-edge.wgsl?raw';
 import updateGridWgsl from './shaders/update-grid.wgsl?raw';
 import { createStage, runStage, runWorkgroups, type Stage } from './stage';
 
@@ -77,6 +81,7 @@ export interface BorrowedCollider extends Posed {
   /** A box that grains can lie in. */
   readonly hollow?: boolean;
   readonly visible?: boolean;
+  readonly color?: string;
 }
 
 /** What a borrowed collider is for the grains, in the shaders. Others are the id of a shape. */
@@ -100,6 +105,10 @@ export interface SolverOptions {
   readonly sortEvery?: number;
   readonly packParticles?: boolean;
   readonly shared?: SharedSolver;
+  /** With `shared`: ground that turns into grains where they are needed. Replaces `ground`. */
+  readonly land?: LandOptions;
+  /** With `land`: where the water looks up what is land. */
+  readonly seabed?: SeabedPicture;
   /** With `shared`: steps of this solver in each step of the other one. */
   readonly stepsPerWaterStep?: number;
   /** With `shared`: how fast water sinks into the material, in m/s. */
@@ -129,8 +138,15 @@ const DEFAULT_SLEEP_SPEED = 0.02;
  * pointer is at it right now, whether or not its material moves.
  */
 const TOUCHED = 0x80000000;
+/** The two bits from here on count the checks until a block that just came into the window may sleep. */
+const ENTERING = 0x10000000;
+/** The rest of them. */
+const RESTLESS = ENTERING - 1;
 /** How quickly friction stops material that hardly moves. */
 const SETTLING_SECONDS = 0.08;
+
+/** Longest time between two looks at what has become of the ground. Shorter than `SLEEP_DELAY_SECONDS`. */
+const SURVEY_SECONDS = 0.3;
 
 /** With more new particles than this at once, it is easier to wake everything. */
 const MAX_WOKEN_BLOCKS = 64;
@@ -169,6 +185,8 @@ export class GranularSimulation {
   /** WGSL constants that grid.wgsl and the kernel need. */
   readonly constantsWgsl: string;
   readonly cellCount: number;
+  /** Blocks of the grid. */
+  readonly blockTotal: number;
   readonly materials: readonly Material[];
 
   readonly #params = new StructArray(SimulationParams);
@@ -184,6 +202,10 @@ export class GranularSimulation {
   #listsAreOld = true;
   readonly #sortEvery: number;
   readonly #sorter: CellSorter | null;
+  /** Null when all of the material is made of grains from the start. */
+  readonly land: LivingLand | null;
+  /** The settings for after the window has moved. */
+  readonly #nextParams: GPUBuffer;
   readonly #stages: {
     readonly particlesToGrid: Stage;
     readonly updateGrid: Stage;
@@ -200,8 +222,21 @@ export class GranularSimulation {
     readonly gridToParticles: Stage;
     readonly disturbBlocks: Stage;
     readonly sleepBlocks: Stage;
+    readonly enterBlocks: Stage;
   };
   readonly #roles: GPUBuffer | null = null;
+  readonly #groundAt: Ground | undefined;
+  /** Height in cells and material of each column, in the order in which they are stored. */
+  readonly #ground: Float32Array<ArrayBuffer>;
+  /** Lowest cell that the grid covers. */
+  #origin: Vec3 = [0, 0, 0];
+  #hasMoved = false;
+  /** Where the grid was before the last move. */
+  #previousOrigin: Vec3 = [0, 0, 0];
+  /** Substep and focus of the last survey. */
+  #surveyed = 0;
+  #focus: readonly [x: number, z: number] = [0, 0];
+  #surveyIsDue = true;
   #borrowed: readonly (BorrowedCollider | null)[] = [];
   #particleCount = 0;
   #substep = 0;
@@ -216,15 +251,21 @@ export class GranularSimulation {
     options: SolverOptions,
   ) {
     const { gridSize, maxParticles, cellSize, timeStep } = config;
-    const { shared } = options;
+    const { shared, land } = options;
+    if (land && !shared) throw new SolidsError('invalid-option', 'Living ground needs water');
     this.materials = options.materials;
     this.packed = options.packParticles ?? true;
-    this.hasGround = options.ground !== undefined;
+    this.hasGround = options.ground !== undefined || land !== undefined;
     this.#sleeps = options.sleep ?? true;
     this.#sortEvery = options.sortEvery ?? 12;
+    // Sorting is also what makes room for new grains.
+    if (land && this.#sortEvery < 1) this.#sortEvery = 12;
     this.cellCount = gridSize[0] * gridSize[1] * gridSize[2];
     this.#blockCount = gridSize.map((n) => Math.ceil(n / BLOCK_SIZE)) as unknown as Vec3;
     const blocks = this.#blockCount[0] * this.#blockCount[1] * this.#blockCount[2];
+    this.blockTotal = blocks;
+    this.#groundAt = options.ground;
+    this.#ground = new Float32Array(gridSize[0] * gridSize[2] * 2);
 
     const { STORAGE, UNIFORM, COPY_DST, COPY_SRC } = GPUBufferUsage;
     const createBuffer = (label: string, size: number, usage: GPUBufferUsageFlags) => {
@@ -242,6 +283,11 @@ export class GranularSimulation {
     const grid = createBuffer('grain grid', cells * GRID_CELL_BYTES, STORAGE | COPY_DST);
     const moisture = createBuffer('moisture', cells * 4, STORAGE);
     this.paramsBuffer = createBuffer('grain params', SimulationParams.size, UNIFORM | COPY_DST);
+    this.#nextParams = createBuffer(
+      'next grain params',
+      SimulationParams.size,
+      COPY_SRC | COPY_DST,
+    );
     this.materialBuffer = createBuffer(
       'materials',
       MaterialLayout.size * MAX_MATERIALS,
@@ -267,6 +313,7 @@ export class GranularSimulation {
     const steps = options.stepsPerWaterStep ?? 1;
     this.#params.set(0, {
       gridSize,
+      worldSize: config.worldSize,
       stiffness: config.stiffness,
       timeStep,
       cellSize,
@@ -285,13 +332,18 @@ export class GranularSimulation {
       erosionSpeed: ((options.erosionSpeed ?? 0.25) * timeStep * steps) / cellSize,
     });
     this.#uploadMaterials();
-    this.#uploadGround(options.ground);
+    this.#uploadGround();
 
     this.constantsWgsl = [
       `const PARTICLES_PER_CELL = ${PARTICLES_PER_CELL}.0;`,
       `const SHEAR_SHARE = ${SHEAR_SHARE};`,
       `const BLOCK_SIZE = ${BLOCK_SIZE}u;\n`,
-      `const TOUCHED = 0x${TOUCHED.toString(16)}u;\n`,
+      `const TOUCHED = 0x${TOUCHED.toString(16)}u;`,
+      `const ENTERING = 0x${ENTERING.toString(16)}u;`,
+      `const RESTLESS = 0x${RESTLESS.toString(16)}u;`,
+      `const WINDOWED = ${config.isWindowed};`,
+      `const LIVING = ${land !== undefined};`,
+      `const BODY_GROUND = ${land ? 1 : 0}u;\n`,
     ].join('\n');
     this.#active =
       this.#sleeps && (options.activeLists ?? true)
@@ -305,6 +357,24 @@ export class GranularSimulation {
             constants: this.constantsWgsl,
           })
         : null;
+    this.land =
+      land && shared
+        ? new LivingLand(device, config, land, {
+            params: this.paramsBuffer,
+            particles: this.particleBuffer,
+            materials: this.materialBuffer,
+            colliders: this.colliderBuffer,
+            restlessness: this.#restlessness,
+            grid,
+            waterGrid: shared.gridBuffer,
+            ground: this.groundBuffer,
+            packed: this.packed,
+            capacity: maxParticles,
+            constants: this.constantsWgsl,
+            seabed: options.seabed ?? null,
+          })
+        : null;
+    if (land) this.#particleCount = maxParticles;
     const usesList = this.#active ? 1 : 0;
     const noList = this.#active ? null : createBuffer('no list', LISTING_BYTES, STORAGE);
     const activeBlocks = this.#active?.blockList ?? noList!;
@@ -363,7 +433,14 @@ export class GranularSimulation {
       moveColliders: createStage(
         device,
         'move colliders',
-        [...colliderModule, storeColliderWgsl, reactionWgsl, takeReactionWgsl, moveCollidersWgsl],
+        [
+          ...base,
+          ...colliderModule,
+          storeColliderWgsl,
+          reactionWgsl,
+          takeReactionWgsl,
+          moveCollidersWgsl,
+        ],
         [paramsBuffer, colliderBuffer, reactions],
         { ownSlots },
       ),
@@ -371,6 +448,7 @@ export class GranularSimulation {
         device,
         'move bodies',
         [
+          ...base,
           ...colliderModule,
           attachmentWgsl,
           bodyWgsl,
@@ -379,7 +457,14 @@ export class GranularSimulation {
           takeReactionWgsl,
           moveBodiesWgsl,
         ],
-        [paramsBuffer, colliderBuffer, reactions, attachments, bodyBuffer, groundBuffer],
+        [
+          paramsBuffer,
+          colliderBuffer,
+          reactions,
+          attachments,
+          bodyBuffer,
+          this.land?.cover ?? groundBuffer,
+        ],
       ),
       coupling: shared
         ? createCoupling(device, shared, steps, {
@@ -428,14 +513,20 @@ export class GranularSimulation {
       disturbBlocks: createStage(
         device,
         'disturb blocks',
-        [this.constantsWgsl, ...colliderModule, attachmentWgsl, disturbBlocksWgsl],
+        [...base, ...colliderModule, attachmentWgsl, disturbBlocksWgsl],
         [paramsBuffer, this.#restlessness, colliderBuffer, attachments],
       ),
       sleepBlocks: createStage(
         device,
         'sleep blocks',
-        [...base, listingWgsl, sleepBlocksWgsl],
+        [...base, windowEdgeWgsl, listingWgsl, sleepBlocksWgsl],
         [paramsBuffer, this.#restlessness, this.#blockStates, listing],
+      ),
+      enterBlocks: createStage(
+        device,
+        'enter blocks',
+        [...base, windowEdgeWgsl, enterBlocksWgsl],
+        [paramsBuffer, this.#restlessness, grid, moisture],
       ),
     };
     this.#sorter =
@@ -458,6 +549,43 @@ export class GranularSimulation {
   /** How many more particles fit. */
   get room(): number {
     return this.config.maxParticles - this.#particleCount;
+  }
+
+  /** Where the grid is in the tank: its lowest cell. */
+  get origin(): Vec3 {
+    return this.#origin;
+  }
+
+  /**
+   * Moves the grid to another part of the tank before the next frame. Only for a window, and only by
+   * whole blocks. What it leaves behind stays as it is.
+   */
+  moveWindow(origin: Vec3): void {
+    if (origin.every((cell, axis) => cell === this.#origin[axis])) return;
+    const previous = this.#hasMoved ? null : this.#origin;
+    if (previous) this.#previousOrigin = previous;
+    this.#origin = origin;
+    this.#hasMoved = true;
+    this.#params.set(0, {
+      windowOrigin: origin,
+      ...(previous && { previousOrigin: previous }),
+    });
+    this.#uploadGround(previous ?? undefined);
+  }
+
+  /** With `land`: the middle of the ground that is loose, and what machines carry. Call every frame. */
+  setFocus(focus: readonly [x: number, z: number], held: readonly HeldBox[]): void {
+    if (!this.land) return;
+    this.land.update(focus, held);
+    const moved = Math.hypot(focus[0] - this.#focus[0], focus[1] - this.#focus[1]);
+    if (moved < BLOCK_SIZE * this.config.cellSize) return;
+    this.#focus = focus;
+    this.#surveyIsDue = true;
+  }
+
+  /** Cells from the corner that the colliders of the other solver count from to that of this tank. */
+  setBorrowedShift(shift: Vec3): void {
+    this.#params.set(0, { borrowedShift: shift });
   }
 
   /** State of each block: 0 asleep, 1 next to something moving, 2 awake. */
@@ -506,7 +634,10 @@ export class GranularSimulation {
         floats[start + at.velocity + axis] = speed[axis]!;
         floats[start + at.strain + axis] = strain?.[i * 3 + axis] ?? 0;
         const blocks = this.#blockCount[axis]!;
-        block += blockStride * Math.min(Math.max(Math.floor(cell / BLOCK_SIZE), 0), blocks - 1);
+        const last = Math.ceil(this.config.worldSize[axis]! / BLOCK_SIZE) - 1;
+        // Where the window is elsewhere, this wakes something else, which does no harm.
+        const place = Math.min(Math.max(Math.floor(cell / BLOCK_SIZE), 0), last) % blocks;
+        block += blockStride * place;
         blockStride *= blocks;
       }
       if (woken.size <= MAX_WOKEN_BLOCKS) woken.add(block);
@@ -536,7 +667,9 @@ export class GranularSimulation {
   }
 
   clear(): void {
-    this.#particleCount = 0;
+    this.land?.reset();
+    this.#surveyIsDue = true;
+    if (!this.land) this.#particleCount = 0;
     this.#random = 1;
     this.#listsAreOld = true;
     this.wake();
@@ -616,18 +749,45 @@ export class GranularSimulation {
   /** Uploads the settings and sorts the particles when it is time to. */
   beginFrame(encoder: GPUCommandEncoder, timings?: StageTimings): void {
     this.#params.set(0, { particleCount: this.#particleCount });
-    this.device.queue.writeBuffer(this.paramsBuffer, 0, this.#params.data);
-    if (this.#sorter && this.#particleCount > 0 && this.#frame++ % this.#sortEvery === 0) {
-      this.#sorter.record(encoder, this.#particleCount, timings?.pass('sort'));
+    const { land } = this;
+    land?.prepare(this.#origin);
+    if (this.#hasMoved && land && !land.isNew) {
+      // First everything that leaves becomes a surface, while the grid still covers it.
+      this.#params.set(0, { windowOrigin: this.#previousOrigin });
+      this.device.queue.writeBuffer(this.paramsBuffer, 0, this.#params.data);
+      this.#params.set(0, { windowOrigin: this.#origin });
+      this.device.queue.writeBuffer(this.#nextParams, 0, this.#params.data);
+      land.survey(encoder);
+      encoder.copyBufferToBuffer(this.#nextParams, 0, this.paramsBuffer, 0, SimulationParams.size);
+    } else {
+      this.device.queue.writeBuffer(this.paramsBuffer, 0, this.#params.data);
+    }
+    if (this.#hasMoved) {
+      const pass = encoder.beginComputePass({ label: 'enter blocks' });
+      runWorkgroups(pass, this.#stages.enterBlocks, this.blockTotal);
+      pass.end();
       this.#listsAreOld = true;
     }
+    const sinceSurvey = (this.#substep - this.#surveyed) * this.config.timeStep;
+    const isDue =
+      this.#frame++ % this.#sortEvery === 0 ||
+      this.#hasMoved ||
+      (land !== null && (this.#surveyIsDue || sinceSurvey > SURVEY_SECONDS));
+    this.#hasMoved = false;
+    if (!this.#sorter || this.#particleCount === 0 || !isDue) return;
+    this.#surveyIsDue = false;
+    this.#surveyed = this.#substep;
+    land?.survey(encoder);
+    this.#sorter.record(encoder, this.#particleCount, timings?.pass('sort'));
+    land?.seed(encoder);
+    this.#listsAreOld = true;
   }
 
   /** `isLast` only matters with another solver, whose steps can take several of these. */
   substep(pass: GPUComputePassEncoder, isLast = true): void {
     const { coupling, ...stages } = this.#stages;
     if (coupling) runStage(pass, coupling.borrowColliders);
-    const checksSleep = this.#sleeps && this.#substep++ % SUBSTEPS_PER_SLEEP_CHECK === 0;
+    const checksSleep = this.#substep++ % SUBSTEPS_PER_SLEEP_CHECK === 0 && this.#sleeps;
     if (checksSleep) {
       runStage(pass, stages.disturbBlocks, this.#restlessness.size / 4);
       runStage(pass, stages.sleepBlocks, this.#blockStates.size / 4);
@@ -660,6 +820,7 @@ export class GranularSimulation {
     for (const buffer of this.#ownBuffers) buffer.destroy();
     this.#sorter?.destroy();
     this.#active?.destroy();
+    this.land?.destroy();
     this.colliders.destroy();
   }
 
@@ -671,20 +832,26 @@ export class GranularSimulation {
     this.device.queue.writeBuffer(this.materialBuffer, 0, data.data);
   }
 
-  #uploadGround(ground?: Ground): void {
-    if (!ground) return;
+  /** `previous` is where the grid was before, when what it covered then is there already. */
+  #uploadGround(previous?: Vec3): void {
+    if (!this.#groundAt || this.land) return;
     const { gridSize, cellSize, tankOrigin } = this.config;
-    const data = new Float32Array(gridSize[0] * gridSize[2] * 2);
-    for (let z = 0; z < gridSize[2]; z++) {
-      for (let x = 0; x < gridSize[0]; x++) {
-        const { height, material } = ground(
+    const [originX, , originZ] = this.#origin;
+    const isKnown = (cell: number, axis: 0 | 2) =>
+      previous && cell >= previous[axis] && cell < previous[axis] + gridSize[axis];
+    for (let z = originZ; z < originZ + gridSize[2]; z++) {
+      for (let x = originX; x < originX + gridSize[0]; x++) {
+        if (isKnown(x, 0) && isKnown(z, 2)) continue;
+        const { height, material } = this.#groundAt(
           tankOrigin[0] + (x + 0.5) * cellSize,
           tankOrigin[2] + (z + 0.5) * cellSize,
         );
-        data.set([height / cellSize, material], (x + gridSize[0] * z) * 2);
+        const start = ((x % gridSize[0]) + gridSize[0] * (z % gridSize[2])) * 2;
+        this.#ground[start] = height / cellSize;
+        this.#ground[start + 1] = material;
       }
     }
-    this.device.queue.writeBuffer(this.groundBuffer, 0, data);
+    this.device.queue.writeBuffer(this.groundBuffer, 0, this.#ground);
   }
 
   /** 12 bits that stay with a particle for good, so its grains look the same every frame. */
@@ -747,7 +914,7 @@ function createCoupling(
         `const ROLE_SAME = ${BORROWED_AS.itself}u;\n`,
         borrowCollidersWgsl,
       ],
-      [shared.colliderBuffer, roles, colliders, bodies, turn],
+      [shared.colliderBuffer, roles, colliders, bodies, turn, params],
       { steps },
     ),
     coupleAwake: couple(0),

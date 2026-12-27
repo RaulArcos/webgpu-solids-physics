@@ -11,8 +11,8 @@ const SKY_STEPS = 4;
 const SUN_SOFTNESS = 0.12;
 
 fn heightAt(point: vec2f) -> f32 {
-  let uv = (point - frame.tankMin.xz) / (frame.tankMax.xz - frame.tankMin.xz);
-  // Beyond the walls there is nothing to block the light.
+  let uv = (point - frame.windowMin) / (frame.windowMax - frame.windowMin);
+  // Beyond the walls there is nothing to block the light, and nothing is known beyond a window.
   if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
     return 0.0;
   }
@@ -30,8 +30,8 @@ fn heightAt(point: vec2f) -> f32 {
 
 @fragment
 fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let size = frame.tankMax.xz - frame.tankMin.xz;
-  let point = frame.tankMin.xz + position.xy / vec2f(textureDimensions(heights)) * size;
+  let size = frame.windowMax - frame.windowMin;
+  let point = frame.windowMin + position.xy / vec2f(textureDimensions(heights)) * size;
   let height = heightAt(point);
   let start = height + 0.4 * frame.cellSize;
 

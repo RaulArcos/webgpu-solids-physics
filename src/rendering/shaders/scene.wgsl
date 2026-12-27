@@ -68,21 +68,39 @@ fn colliderShade(origin: vec3f) -> f32 {
   return 1.0;
 }
 
+fn isOffShadowMap(place: vec3f) -> bool {
+  return any(abs(place - vec3f(0.0, 0.0, 0.5)) > vec3f(0.99, 0.99, 0.5));
+}
+
 // Share of the sun that gets past the models.
 fn modelShade(point: vec3f, normal: vec3f) -> f32 {
   if (shadowFrame.pixel == 0.0) {
     return 1.0;
   }
-  let place = shadowFrame.projection * vec4f(point + normal * 2.5 * shadowFrame.pixel, 1.0);
-  if (any(abs(place.xyz - vec3f(0.0, 0.0, 0.5)) > vec3f(0.99, 0.99, 0.5))) {
-    return 1.0;
+  var layer = 0;
+  var place = shadowFrame.projection * vec4f(point + normal * 2.5 * shadowFrame.pixel, 1.0);
+  if (isOffShadowMap(place.xyz)) {
+    if (shadowFrame.farPixel == 0.0) {
+      return 1.0;
+    }
+    layer = 1;
+    place = shadowFrame.farProjection * vec4f(point + normal * 2.5 * shadowFrame.farPixel, 1.0);
+    if (isOffShadowMap(place.xyz)) {
+      return 1.0;
+    }
   }
   let uv = place.xy * vec2f(0.5, -0.5) + 0.5;
   let texel = 1.4 / vec2f(textureDimensions(modelShadows));
   var open = 0.0;
   for (var i = 0; i < 9; i++) {
     let offset = vec2f(f32(i % 3) - 1.0, f32(i / 3) - 1.0) * texel;
-    open += textureSampleCompareLevel(modelShadows, shadowSampler, uv + offset, place.z - 0.0008);
+    open += textureSampleCompareLevel(
+      modelShadows,
+      shadowSampler,
+      uv + offset,
+      layer,
+      place.z - 0.0008,
+    );
   }
   return open / 9.0;
 }
@@ -96,13 +114,19 @@ struct Light {
 fn lightAt(point: vec3f, normal: vec3f) -> Light {
   // Steep faces hang over their own footprint, so look a little in front of them.
   let place = point.xz + normal.xz * 1.5 * frame.cellSize;
-  let uv = (place - frame.tankMin.xz) / (frame.tankMax.xz - frame.tankMin.xz);
+  let across = frame.windowMax - frame.windowMin;
+  let uv = (place - frame.windowMin) / across;
   var sun = max(dot(normal, normalize(SUN_DIRECTION)), 0.0);
   var sky = 1.0;
   if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
     let light = textureSampleLevel(lightMap, linearSampler, uv, 0.0);
     // The map only knows the light on top of the pile. High above it, there is nothing in the way.
-    let above = smoothstep(0.5, 4.0, (point.y - light.b) / frame.cellSize);
+    var above = smoothstep(0.5, 4.0, (point.y - light.b) / frame.cellSize);
+    if (frame.isWindowed == 1u) {
+      // Fades out towards the edge, so that nothing shows where the window ends.
+      let toEdge = min(uv, 1.0 - uv) * across;
+      above = max(above, 1.0 - smoothstep(0.0, 2.0, min(toEdge.x, toEdge.y)));
+    }
     sun *= mix(light.r, 1.0, above);
     sky = mix(light.g, 1.0, above);
   }

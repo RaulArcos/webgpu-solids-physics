@@ -85,7 +85,7 @@ fn main(
   if (any(cell >= size)) {
     return;
   }
-  let index = cellIndex(cell);
+  let index = cell.x + size.x * (cell.y + size.y * cell.z);
   // Reading also empties the accumulator for the next substep. Do it before any early return.
   var mass = fromFixed(atomicExchange(&accumulator[index].mass, 0));
   let momentum = vec3f(
@@ -104,7 +104,7 @@ fn main(
     return;
   }
 
-  let position = vec3f(cell) + 0.5;
+  let position = vec3f(cellStoredAt(cell)) + 0.5;
   var velocity = momentum / mass + params.gravity;
   velocity = stir(velocity, position);
   velocity = collideWithSolids(velocity, position, mass);

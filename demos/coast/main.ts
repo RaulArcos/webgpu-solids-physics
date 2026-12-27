@@ -1,6 +1,12 @@
 import { combineRotations, rotateVector, type Vec3 } from 'webgpu-solids-physics';
 import { createSolidsLayer, type SolidsLayer } from 'webgpu-solids-physics/water';
-import { createWater, WaterError, type BoxCollider, type Water } from 'webgpu-water-physics';
+import {
+  createWater,
+  WaterError,
+  type BoxCollider,
+  type BucketCollider,
+  type Water,
+} from 'webgpu-water-physics';
 import { Autopilot } from '../excavator/autopilot';
 import { Excavator, LEVERS_AT_REST } from '../excavator/excavator';
 import { BUCKET_SIZE, TRACK } from '../excavator/geometry';
@@ -95,7 +101,7 @@ class Coast {
   readonly #looks: ExcavatorLooks;
   /** What the water feels of the excavator. The soil feels the real one. */
   readonly #hulk: BoxCollider;
-  readonly #scoop: BoxCollider;
+  readonly #scoop: BucketCollider;
   readonly #paddle: BoxCollider;
   #age = 0;
   #phase = 0;
@@ -115,12 +121,23 @@ class Coast {
       [barge, shed.obstacle],
     );
     const looks = new ExcavatorLooks(excavator);
-    const unseen = { shape: 'box', visible: false, waterOnly: true } as const;
+    const unseen = { visible: false, waterOnly: true } as const;
     const own = {
-      hulk: { ...unseen, position: [0, 0, 0], size: [TRACK.length, 0.9, 3.2] } as BoxCollider,
-      scoop: { ...unseen, position: [0, 0, 0], size: BUCKET_SIZE } as BoxCollider,
+      hulk: {
+        ...unseen,
+        shape: 'box',
+        position: [0, 0, 0],
+        size: [TRACK.length, 0.9, 3.2],
+      } as BoxCollider,
+      scoop: {
+        ...unseen,
+        shape: 'bucket',
+        position: [0, 0, 0],
+        size: BUCKET_SIZE,
+      } as BucketCollider,
       paddle: {
         ...unseen,
+        shape: 'box',
         position: [TANK.width / 2 + PADDLE_OFFSET, 2, 0],
         size: [0.6, 4, TANK.depth + 2],
       } as BoxCollider,
@@ -193,7 +210,7 @@ class Coast {
     excavator: Excavator,
     looks: ExcavatorLooks,
     barge: Barge,
-    own: Readonly<Record<'hulk' | 'scoop' | 'paddle', BoxCollider>>,
+    own: { hulk: BoxCollider; scoop: BucketCollider; paddle: BoxCollider },
   ) {
     this.water = water;
     this.layer = layer;

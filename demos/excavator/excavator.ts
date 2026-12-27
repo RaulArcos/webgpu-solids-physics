@@ -109,7 +109,12 @@ export class Excavator {
   readonly #rates: Joints = { swing: 0, boom: 0, stick: 0, bucket: 0 };
   readonly #belts: [number, number] = [0, 0];
 
-  constructor(position: Vec3, obstacles: readonly Obstacle[] = []) {
+  /** `gear` multiplies the speed of the tracks, for long ways. */
+  constructor(
+    position: Vec3,
+    obstacles: readonly Obstacle[] = [],
+    readonly gear = 1,
+  ) {
     this.#start = position;
     this.#obstacles = obstacles;
     this.body = { position };
@@ -226,6 +231,14 @@ export class Excavator {
     this.#placeParts();
   }
 
+  /** Puts it down somewhere else. */
+  place(position: Vec3, heading: number): void {
+    for (const joint of JOINTS) this.#rates[joint] = 0;
+    this.#belts.fill(0);
+    this.body.position = position;
+    this.body.rotation = rotationAround([0, 1, 0], (heading * 180) / Math.PI);
+  }
+
   /** Call every frame. */
   update(levers: Levers, elapsed: number): void {
     if (elapsed <= 0) return;
@@ -254,7 +267,7 @@ export class Excavator {
     const flow = 1 - Math.exp(-elapsed / DRIVE_RESPONSE);
     ([-1, 1] as const).forEach((side, i) => {
       const wanted = drive * DRIVE_SPEED + side * steer * TURN_SPEED;
-      const speed = Math.min(Math.max(wanted, -DRIVE_SPEED), DRIVE_SPEED);
+      const speed = Math.min(Math.max(wanted, -DRIVE_SPEED), DRIVE_SPEED) * this.gear;
       this.#belts[i]! += (speed - this.#belts[i]!) * flow;
       if (Math.abs(this.#belts[i]!) < 1e-3) this.#belts[i] = 0;
       this.#tracks[i]!.belt = this.#belts[i];

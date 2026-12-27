@@ -6,6 +6,8 @@
 @group(0) @binding(1) var<storage, read> particles: array<StoredParticle>;
 @group(0) @binding(2) var<storage, read> visible: array<u32>;
 @group(0) @binding(3) var<uniform> materials: array<Material, MAX_MATERIALS>;
+@group(0) @binding(4) var<storage, read> colliders: array<Collider, MAX_COLLIDERS>;
+@group(0) @binding(5) var<storage, read> bodies: array<Body>;
 
 struct QuadVertex {
   @builtin(position) clip: vec4f,
@@ -34,6 +36,43 @@ const TURN = 6.2831853;
 // With more than 0.3, there would be gaps between particles at rest.
 const FRAY = 0.26;
 
+// Particles are larger than the steel of a bucket is thick. Those that touch it from the inside are
+// drawn a little further in, or they would show on the outside.
+fn insideWalls(position: vec3f) -> vec3f {
+  var place = position;
+  let radius = frame.particleRadius / frame.cellSize;
+  for (var i = 0u; i < 4u && frame.thinWalls[i] > 0u; i++) {
+    var collider = loadCollider(frame.thinWalls[i] - 1u);
+    collider.center += collider.velocity * frame.lead;
+    // Twice, for the corners.
+    for (var turn = 0; turn < 2; turn++) {
+      let surface = colliderSurface(collider, place);
+      place += surface.normal * clamp(radius - surface.distance, 0.0, 2.0 * radius);
+    }
+  }
+  return place;
+}
+
+// Swell only moves what is drawn, so what lies in a boat has to go up and down with it.
+fn liftedWithBoats(position: vec3f) -> vec3f {
+  for (var i = 0u; i < 4u && frame.thinWalls[i] > 0u; i++) {
+    let slot = frame.thinWalls[i] - 1u;
+    if (slot < FIRST_BORROWED) {
+      continue;
+    }
+    let lift = bodies[MAX_BODIES + slot - FIRST_BORROWED].lift;
+    let collider = loadCollider(slot);
+    let offset = position - collider.center;
+    let place = unrotate(collider.rotation, offset);
+    // As high as anything can be heaped up.
+    let reach = collider.extent + vec3f(0.5, collider.extent.z, 0.5);
+    if (place.y > -collider.extent.y && all(abs(place) < reach)) {
+      return position + vec3f(0.0, lift.x + dot(lift.yz, offset.xz), 0.0);
+    }
+  }
+  return position;
+}
+
 @vertex
 fn vertexMain(
   @builtin(vertex_index) vertex: u32,
@@ -41,7 +80,8 @@ fn vertexMain(
 ) -> QuadVertex {
   let index = visible[instance];
   let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
-  let position = particlePosition(index) + particleVelocity(index) * frame.lead;
+  let ahead = particlePosition(index) + particleVelocity(index) * frame.lead;
+  let position = liftedWithBoats(insideWalls(ahead));
   let center = (frame.view * vec4f(position * frame.cellSize + frame.tankMin, 1.0)).xyz;
   let radius = frame.particleRadius;
   let size = materials[particleKind(index) & 15u].grainSize;

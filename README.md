@@ -115,7 +115,47 @@ The grains also feel the colliders of the water. A few options say who feels wha
 
 [`demos/coast`](demos/coast) uses all of it: a beach, a harbour, an excavator that can load a barge, and a ditch that lets the sea in. `npm run build:coast` builds it as a page of its own.
 
-This needs a version of webgpu-water-physics with the `extensions` option.
+#### Large worlds
+
+In an `endless` sea with a `seabed`, the land can be much larger than what is simulated. Set the size of the map with `world`. Material moves only in the `detailArea` of the water, which you can put anywhere, and stays as it was left everywhere else.
+
+- `ground` is solid ground that nothing can dig into, and `area` limits a fill to one place. Together they put soil just where people can dig.
+- `still: true` on a model that never moves draws its shadow once, and `grain` in a mesh gives land the texture of sand or grass.
+
+[`demos/island`](demos/island) is an island of 264 × 204 m with a harbour, a town and roads, in 480 × 440 m of sea. You can drive an excavator, a dump truck and a cargo boat. Only 28 × 20 m around the one you drive is simulated. `npm run build:island` builds it as a page of its own.
+
+#### Ground that can be dug everywhere
+
+With `terrain` instead of `ground` and `fill`, all of the land is loose, however large it is. You only describe it:
+
+```ts
+const layer = createSolidsLayer({
+  world: { width: 440, depth: 400 },
+  materials: { grass: { base: 'dirt', color: '#76853f' }, asphalt: { base: 'gravel' } },
+  terrain: {
+    at: (x, z) => ({
+      height: 2.5,
+      bed: 0.6,
+      material: 'dirt',
+      cover: 'grass',
+      toPavement: Math.abs(z) - 4,
+    }),
+    seaLevel: 1.7,
+    depth: 1.9,
+    pavement: 'asphalt',
+    edgeLine: 0.14,
+  },
+});
+```
+
+- The ground is a surface that turns into grains around `layer.focus`, up to `reach` metres to each side, and back into a surface behind it. What was dug, dumped or driven over stays that way.
+- The sea flows into what is dug next to it. `isDry` marks hollows that lie below the sea without being part of it.
+- `holds` are rooms that belong to a machine, such as the bed of a truck. What is in them does not become part of the ground.
+- `particleCount` is the number of grains right now. `ground`, `fill` and `emitters` do nothing.
+
+[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with an excavator, a dump truck and a cargo boat. `npm run build:testzone` builds it as a page of its own.
+
+This needs a version of webgpu-water-physics with the `extensions` option, and `seabed` for large worlds.
 
 ## Performance
 
