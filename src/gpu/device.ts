@@ -1,0 +1,45 @@
+import { SolidsError } from '../errors';
+
+export async function requestDevice(): Promise<GPUDevice> {
+  // Typed as always present, but missing in browsers without WebGPU and on insecure origins.
+  const gpu = (globalThis.navigator as Partial<Navigator> | undefined)?.gpu;
+  if (!gpu) throw new SolidsError('unsupported', 'WebGPU is not available in this browser');
+
+  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new SolidsError('unsupported', 'No compatible GPU was found');
+
+  try {
+    return await adapter.requestDevice({
+      label: 'webgpu-solids-physics',
+      // Only used to measure, so do without where it is missing.
+      requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+      // The defaults stop at 128 MB per buffer. Ask for all there is, for large particle counts.
+      requiredLimits: {
+        maxBufferSize: adapter.limits.maxBufferSize,
+        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      },
+    });
+  } catch (cause) {
+    throw new SolidsError('unsupported', 'The GPU device could not be created', { cause });
+  }
+}
+
+const ERROR_FILTERS = ['validation', 'internal', 'out-of-memory'] as const;
+
+/**
+ * Runs `create`, then waits until the GPU has built everything in it. Rejects if the driver refused
+ * any of it, which WebGPU otherwise only mentions in the console.
+ */
+export async function buildOnGpu<T>(device: GPUDevice, create: () => T): Promise<T> {
+  for (const filter of ERROR_FILTERS) device.pushErrorScope(filter);
+  let result: T;
+  let scopes: Promise<GPUError | null>[];
+  try {
+    result = create();
+  } finally {
+    scopes = ERROR_FILTERS.map(() => device.popErrorScope());
+  }
+  const error = (await Promise.all(scopes)).find((found) => found !== null);
+  if (error) throw new SolidsError('gpu-error', error.message);
+  return result;
+}

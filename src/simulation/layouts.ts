@@ -1,0 +1,147 @@
+import { defineStruct, loadFunction, storeFunction } from '../gpu/struct';
+import packedParticleWgsl from './shaders/packed-particle.wgsl?raw';
+
+/**
+ * Inside the solver, lengths are measured in grid cells and time in substeps. That makes the cell
+ * size and the timestep both equal to 1, so they drop out of the shader code. Mass is measured in
+ * particles of water, the unit of webgpu-water-physics, so forces between the two just add up.
+ */
+export const SimulationParams = defineStruct('SimulationParams', {
+  gridSize: 'vec3u',
+  particleCount: 'u32',
+  gravity: 'vec3f',
+  /** P-wave modulus per unit of density. */
+  stiffness: 'f32',
+  stirOrigin: 'vec3f',
+  stirRadius: 'f32',
+  stirDirection: 'vec3f',
+  /** How much of the stir velocity is applied each substep, 0 to 1. */
+  stirStrength: 'f32',
+  stirVelocity: 'vec3f',
+  /** Seconds in one substep and metres in one cell, for the few effects that need real units. */
+  timeStep: 'f32',
+  cellSize: 'f32',
+  isLooped: 'u32',
+  /** 1 if grains stick to the tank floor, 0 if they slide on it. */
+  isFloorRough: 'u32',
+  /** Coulomb friction between grains and colliders. */
+  colliderFriction: 'f32',
+  /** Blocks of `BLOCK_SIZE` cells on each axis. */
+  blockCount: 'vec3u',
+  /** Speed below which material counts as resting. */
+  sleepSpeed: 'f32',
+  /** Share of its speed that nearly resting material loses per substep. */
+  settling: 'f32',
+  /** Checks without movement before a block falls asleep. */
+  sleepDelay: 'u32',
+  /** Share of a grain's water that dries per substep. */
+  drying: 'f32',
+  /** Share of the way that water and grains approach each other's speed per substep. */
+  drag: 'f32',
+  /** Speed of water that wakes up resting grains. */
+  erosionSpeed: 'f32',
+});
+
+/** A particle at full precision. `packed-particle.wgsl` has the small version. */
+export const ParticleLayout = defineStruct('Particle', {
+  position: 'vec3f',
+  /** Relative to the material at rest. */
+  density: 'f32',
+  velocity: 'vec3f',
+  /** Log volume that the grains have moved apart. They only push again once it is used up. */
+  looseness: 'f32',
+  /** Elastic log strain: the diagonal, then xy, xz and yz. */
+  strain: 'vec3f',
+  /** Water around the grains, from 0 to 1. */
+  wetness: 'f32',
+  shear: 'vec3f',
+  /** What is left of the cohesion, from 0 to 1. */
+  bond: 'f32',
+  /** Columns of the local velocity gradient (the APIC "C" matrix). */
+  affineX: 'vec3f',
+  /** Material in the lowest 4 bits, and a random number that never changes above. */
+  kind: 'u32',
+  affineY: 'vec3f',
+  affineZ: 'vec3f',
+});
+
+export const PACKED_PARTICLE_WORDS = 20;
+
+export const MAX_MATERIALS = 8;
+
+export const MaterialLayout = defineStruct('Material', {
+  color: 'vec3f',
+  /** Of the drawn grains, in metres. */
+  grainSize: 'f32',
+  /** Relative to water. */
+  density: 'f32',
+  frictionSlope: 'f32',
+  /** Volume strain that dry and damp cohesion can hold. */
+  tension: 'f32',
+  dampTension: 'f32',
+  brittleness: 'f32',
+  healing: 'f32',
+  viscosity: 'f32',
+  variation: 'f32',
+});
+
+/** The same as in webgpu-water-physics, so both engines can use one buffer. */
+export const ColliderLayout = defineStruct('Collider', {
+  center: 'vec3f',
+  /** One of `SHAPE_IDS`, or 0 for an unused slot. */
+  shape: 'u32',
+  /** Half the size on each axis. */
+  extent: 'vec3f',
+  /** Radius of a sphere around the whole solid. */
+  radius: 'f32',
+  velocity: 'vec3f',
+  /** 0 for solids that the material cannot move. */
+  inverseMass: 'f32',
+  /** Radians per substep. */
+  angularVelocity: 'vec3f',
+  rotation: 'vec4f',
+  /** Around the solid's own axes. */
+  inverseInertia: 'vec3f',
+  /** Momentum added each substep by the user's `force` and `torque`. */
+  push: 'vec3f',
+  twist: 'vec3f',
+});
+
+export const MAX_COLLIDERS = 16;
+
+/** Cells along each side of a block, the unit that falls asleep. */
+export const BLOCK_SIZE = 4;
+
+export const materialWgsl = `${MaterialLayout.wgsl}const MAX_MATERIALS = ${MAX_MATERIALS};\n`;
+
+const fullParticleWgsl = `alias StoredParticle = Particle;
+fn particlePosition(index: u32) -> vec3f { return particles[index].position; }
+fn particleVelocity(index: u32) -> vec3f { return particles[index].velocity; }
+fn particleDensity(index: u32) -> f32 { return particles[index].density; }
+fn particleWetness(index: u32) -> f32 { return particles[index].wetness; }
+fn particleKind(index: u32) -> u32 { return particles[index].kind; }
+`;
+
+/**
+ * WGSL that reads particles from a storage array called `particles` of `StoredParticle`, and
+ * writes them if `writable`.
+ */
+export function particleWgsl(packed: boolean, writable = false): string {
+  const [read, write = ''] = packedParticleWgsl.split('// WRITE\n');
+  const access = packed
+    ? read! + (writable ? write : '')
+    : fullParticleWgsl +
+      loadFunction(ParticleLayout, 'particles') +
+      (writable ? storeFunction(ParticleLayout, 'particles') : '');
+  return ParticleLayout.wgsl + access;
+}
+
+/** Bytes per particle in GPU memory. */
+export const particleBytes = (packed: boolean): number =>
+  packed ? PACKED_PARTICLE_WORDS * 4 : ParticleLayout.size;
+
+export const colliderStructWgsl =
+  ColliderLayout.wgsl +
+  loadFunction(ColliderLayout, 'colliders') +
+  `const MAX_COLLIDERS = ${MAX_COLLIDERS};\n`;
+export const storeColliderWgsl = storeFunction(ColliderLayout, 'colliders');

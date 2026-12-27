@@ -1,0 +1,154 @@
+// The solid world around the grains, traced analytically.
+
+const NO_HIT = 1e9;
+
+struct SceneHit {
+  distance: f32,
+  // Premultiplied. Transparent where the ray leaves the scene.
+  color: vec4f,
+}
+
+struct BoxHit {
+  near: f32,
+  far: f32,
+  normal: vec3f,
+}
+
+fn intersectBox(origin: vec3f, direction: vec3f, low: vec3f, high: vec3f) -> BoxHit {
+  let a = (low - origin) / direction;
+  let b = (high - origin) / direction;
+  let entry = min(a, b);
+  let exit = max(a, b);
+  let near = max(entry.x, max(entry.y, entry.z));
+  let far = min(exit.x, min(exit.y, exit.z));
+  return BoxHit(near, far, -sign(direction) * vec3f(entry >= vec3f(near)));
+}
+
+// The solver's copy of a collider, converted from cells to world space.
+fn worldCollider(index: u32) -> Collider {
+  var collider = loadCollider(index);
+  collider.center = collider.center * frame.cellSize + frame.tankMin;
+  collider.extent *= frame.cellSize;
+  collider.radius *= frame.cellSize;
+  return collider;
+}
+
+// Distance to a collider's surface, or NO_HIT. Boats count as their bounding box, which is only
+// used for the shadow they throw.
+fn intersectCollider(collider: Collider, origin: vec3f, direction: vec3f) -> f32 {
+  let offset = origin - collider.center;
+  let b = dot(offset, direction);
+  let discriminant = b * b - dot(offset, offset) + collider.radius * collider.radius;
+  if (collider.shape == SHAPE_NONE || discriminant <= 0.0) {
+    return NO_HIT;
+  }
+  if (collider.shape == SHAPE_SPHERE) {
+    let c = dot(offset, offset) - collider.extent.x * collider.extent.x;
+    let distance = -b - sqrt(max(b * b - c, 0.0));
+    return select(NO_HIT, distance, b * b > c && distance > 0.0);
+  }
+  let hit = intersectBox(
+    unrotate(collider.rotation, offset),
+    unrotate(collider.rotation, direction),
+    -collider.extent,
+    collider.extent,
+  );
+  return select(NO_HIT, hit.near, hit.near < hit.far && hit.near > 0.0);
+}
+
+// 1 where the sun shines and 0 in the shadow of a collider.
+fn colliderShade(origin: vec3f) -> f32 {
+  let sun = normalize(SUN_DIRECTION);
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (colliders[i].shape != SHAPE_NONE &&
+      intersectCollider(worldCollider(i), origin, sun) < NO_HIT) {
+      return 0.0;
+    }
+  }
+  return 1.0;
+}
+
+struct Light {
+  sun: f32,
+  sky: f32,
+}
+
+// Light at a point on or above the material.
+fn lightAt(point: vec3f, normal: vec3f) -> Light {
+  // Steep faces hang over their own footprint, so look a little in front of them.
+  let place = point.xz + normal.xz * 1.5 * frame.cellSize;
+  let uv = (place - frame.tankMin.xz) / (frame.tankMax.xz - frame.tankMin.xz);
+  var sun = max(dot(normal, normalize(SUN_DIRECTION)), 0.0);
+  var sky = 1.0;
+  if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
+    let light = textureSampleLevel(lightMap, linearSampler, uv, 0.0);
+    // The map only knows the light on top of the pile. High above it, there is nothing in the way.
+    let above = smoothstep(0.5, 4.0, (point.y - light.b) / frame.cellSize);
+    sun *= mix(light.r, 1.0, above);
+    sky = mix(light.g, 1.0, above);
+  }
+  if (sun > 0.0) {
+    sun *= colliderShade(point + normal * frame.cellSize * 0.05);
+  }
+  return Light(sun, sky);
+}
+
+fn shadeSolid(albedo: vec3f, point: vec3f, normal: vec3f) -> vec4f {
+  let light = lightAt(point, normal);
+  let ambient = mix(0.28, 0.5, normal.y * 0.5 + 0.5) * light.sky;
+  return vec4f(albedo * (ambient + 0.65 * light.sun * SUN_COLOR), 1.0);
+}
+
+// Darkens the joints between tiles, fading them out before they get thinner than a pixel.
+fn tileShade(point: vec2f, rayLength: f32) -> f32 {
+  let pixel = rayLength * 2.0 * length(frame.cameraUp) / (frame.resolution.y * frame.tileSize);
+  let toJoint = 0.5 - abs(fract(point / frame.tileSize) - 0.5);
+  let joint = smoothstep(vec2f(0.02), vec2f(0.03 + pixel), toJoint);
+  return mix(0.72, 1.0, joint.x * joint.y);
+}
+
+fn traceScene(origin: vec3f, direction: vec3f) -> SceneHit {
+  var result = SceneHit(NO_HIT, vec4f(0.0));
+
+  if (frame.floorThickness > 0.0) {
+    let low = vec3f(frame.tankMin.x, -frame.floorThickness, frame.tankMin.z);
+    let high = vec3f(frame.tankMax.x, 0.0, frame.tankMax.z);
+    let hit = intersectBox(origin, direction, low, high);
+    if (hit.near < hit.far && hit.far > 0.0) {
+      result.distance = max(hit.near, 0.0);
+      let point = origin + direction * result.distance;
+      var albedo = frame.floorColor;
+      if (hit.normal.y > 0.5) {
+        albedo *= tileShade(point.xz - frame.tankMin.xz, result.distance);
+      }
+      result.color = shadeSolid(albedo, point, hit.normal);
+    }
+  }
+
+  // Solids are cut off at the tank walls and the floor, and show a flat face there.
+  let tank = intersectBox(
+    origin,
+    direction,
+    frame.tankMin,
+    vec3f(frame.tankMax.x, NO_HIT, frame.tankMax.z),
+  );
+  let start = max(tank.near, 0.0);
+  if (tank.far <= start) {
+    return result;
+  }
+  let entry = origin + direction * start;
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    let collider = worldCollider(i);
+    if (collider.shape == SHAPE_NONE) {
+      continue;
+    }
+    let isCut = tank.near > 0.0 && colliderSurface(collider, entry).distance < 0.0;
+    let distance = select(intersectCollider(collider, origin, direction), start, isCut);
+    if (distance >= start && distance <= tank.far && distance < result.distance) {
+      let point = origin + direction * distance;
+      let normal = select(colliderSurface(collider, point).normal, tank.normal, isCut);
+      result = SceneHit(distance, shadeSolid(colliderColors[i].rgb, point, normal));
+    }
+  }
+  return result;
+}
