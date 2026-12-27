@@ -43,6 +43,7 @@ Each particle carries the elastic strain of the material around it. Friction lim
 - **The friction cone matches plane strain,** which is how slopes fail. The usual cone holds slopes that are too steep.
 - **Cohesion counts in full against sliding, but barely against pulling apart.** With one limit for both, either clay slumps like sand or clumps hang in the air.
 - **`bond` is the cohesion that is left.** Sliding wears it down, at the rate of `brittleness`, and pressure brings it back, at the rate of `healing`.
+- **Lumps do not wobble.** The solver's ground is far softer than real ground, so clay would swing like jelly. Stress fades faster than it built up, which leaves a bend in place, and firm lumps lose part of every change of speed. Free fall, steady motion and loose grains are left alone. `springiness` brings the swing back.
 - **`looseness` remembers how far grains drifted apart,** so that a pile does not grow each time it is thrown around.
 - **Piles start with the strain that carries their weight** (`restingStrain`). Otherwise every scene would begin with a small drop.
 - **Resting material rubs to a halt.** An elastic solid would keep trembling. `settling` stops anything that is slower than about twice `sleepSpeed`.

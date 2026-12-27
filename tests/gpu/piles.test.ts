@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '../../src/math/vec3';
 import type { MaterialName } from '../../src/simulation/material';
-import { createSimulation, device, mean, profile, readParticles, run } from './harness';
+import { createSimulation, device, GRAVITY, mean, profile, readParticles, run } from './harness';
 
 const heights = (positions: readonly Vec3[]) => positions.map(([, y]) => y);
 const tank = { width: 1.6, height: 0.5, depth: 0.3 };
@@ -64,6 +64,30 @@ describe.skipIf(!device)('piles', () => {
     ];
     expect(sand.reach).toBeGreaterThan(clay.reach * 1.1);
     expect(clay.height).toBeGreaterThan(mud.height * 1.2);
+  });
+
+  it('stay bent after a push, unless they are springy', async () => {
+    const swingBack = async (springiness: number) => {
+      const simulation = createSimulation({
+        materials: [{ base: 'clay', springiness }],
+        fill: [{ min: [-0.15, 0, -0.15], max: [0.15, 0.3, 0.15] }],
+      });
+      await run(simulation, 0.3);
+      simulation.setGravity([6, -9.81, 0]);
+      await run(simulation, 0.12);
+      simulation.setGravity(GRAVITY);
+      let travelled = 0;
+      let previous = -Infinity;
+      for (let i = 0; i < 25; i++) {
+        await run(simulation, 0.03);
+        const now = mean((await readParticles(simulation)).positions.map(([x]) => x));
+        travelled += Math.max(previous - now, 0);
+        previous = now;
+      }
+      simulation.destroy();
+      return travelled;
+    };
+    expect(await swingBack(0)).toBeLessThan((await swingBack(1)) * 0.7);
   });
 
   it.each(['sand', 'gravel', 'dirt', 'clay', 'mud', 'snow'] as const)(

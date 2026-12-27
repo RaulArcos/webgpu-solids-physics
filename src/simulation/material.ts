@@ -24,6 +24,8 @@ export interface MaterialOptions {
   healing?: number;
   /** Kinematic viscosity in m²/s, for material that oozes. */
   viscosity?: number;
+  /** How much it swings back after a push. 0 stays as it was bent, 1 wobbles like jelly. */
+  springiness?: number;
   /** Water it starts with, from 0 for dry to 1 for soaked. Wet material looks darker. */
   wetness?: number;
   /** `#rgb` or `#rrggbb`, when dry. */
@@ -45,6 +47,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 12,
     healing: 0.5,
     viscosity: 0,
+    springiness: 0,
     wetness: 0,
     color: '#d9b77e',
     variation: 0.3,
@@ -58,6 +61,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 8,
     healing: 1,
     viscosity: 0,
+    springiness: 0,
     wetness: 0.35,
     color: '#d9b77e',
     variation: 0.26,
@@ -71,6 +75,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 20,
     healing: 0,
     viscosity: 0,
+    springiness: 0,
     wetness: 0,
     color: '#8d8a85',
     variation: 0.6,
@@ -84,6 +89,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 6,
     healing: 0.5,
     viscosity: 0,
+    springiness: 0,
     wetness: 0.1,
     color: '#6f4e34',
     variation: 0.5,
@@ -97,6 +103,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 0.8,
     healing: 3,
     viscosity: 0.002,
+    springiness: 0,
     wetness: 0.25,
     color: '#b56f4a',
     variation: 0.1,
@@ -110,6 +117,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 0,
     healing: 5,
     viscosity: 0.008,
+    springiness: 0,
     wetness: 0.8,
     color: '#7d6148',
     variation: 0.12,
@@ -123,6 +131,7 @@ export const MATERIALS: Readonly<Record<MaterialName, Material>> = {
     brittleness: 3,
     healing: 2,
     viscosity: 0,
+    springiness: 0,
     wetness: 0,
     color: '#cfd6de',
     variation: 0.07,
@@ -149,6 +158,9 @@ export function resolveMaterial(material: MaterialName | MaterialOptions): Mater
       throw new SolidsError('invalid-option', `${key} cannot be negative`);
     }
   }
+  if (!(resolved.springiness >= 0 && resolved.springiness <= 1)) {
+    throw new SolidsError('invalid-option', 'springiness must be between 0 and 1');
+  }
   if (!(resolved.grainSize > 0)) {
     throw new SolidsError('invalid-option', 'grainSize must be greater than 0');
   }
@@ -169,6 +181,7 @@ export interface SolverMaterial {
   readonly brittleness: number;
   readonly healing: number;
   readonly viscosity: number;
+  readonly springiness: number;
   readonly variation: number;
   readonly color: Vec3;
   readonly grainSize: number;
@@ -198,6 +211,7 @@ export function toSolverMaterial(material: Material, config: SimulationConfig): 
     brittleness: material.brittleness,
     healing: 1 - Math.exp(-material.healing * timeStep),
     viscosity: Math.min((material.viscosity * timeStep) / cellSize ** 2, MAX_VISCOSITY),
+    springiness: material.springiness,
     variation: material.variation,
     color: parseColor(material.color),
     grainSize: material.grainSize,

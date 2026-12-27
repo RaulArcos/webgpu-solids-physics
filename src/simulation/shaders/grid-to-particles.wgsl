@@ -21,6 +21,10 @@ const DENSITY_CORRECTION = 0.01;
 const OVERLAP = vec2f(0.2, 0.5);
 // Largest stretch that cohesion holds. More would let grains hang in the air.
 const MAX_STRETCH = 0.04;
+// How much faster stress fades than it built up, when bent material without springiness lets go.
+const REBOUND_LOSS = 4.0;
+// Share of its change of speed that firm material without springiness loses.
+const FIRM_DAMPING = 0.4;
 // Share of a grain's water that arrives per substep.
 const SOAKING = 0.05;
 
@@ -74,7 +78,17 @@ fn deform(particle: ptr<function, Particle>, material: Material) {
   volume = min(volume, stretch);
 
   var deviator = diagonal - trace / 3.0;
-  let size = sqrt(dot(deviator, deviator) + 2.0 * dot(shear, shear));
+  var size = sqrt(dot(deviator, deviator) + 2.0 * dot(shear, shear));
+  // Real ground stays bent. The solver's is far too soft, so it would swing back like jelly.
+  let earlier = d - dot(d, vec3f(1.0)) / 3.0;
+  let released = sqrt(dot(earlier, earlier) + 2.0 * dot(s, s)) - size;
+  if (released > 0.0) {
+    let loss = REBOUND_LOSS * (1.0 - material.springiness) * released;
+    let kept = max(1.0 - loss / max(size, 1e-9), 0.0);
+    deviator *= kept;
+    shear *= kept;
+    size *= kept;
+  }
   let contact = 1.0 - smoothstep(0.0, 0.3, looseness);
   let allowed = material.frictionSlope * (limit - volume) * contact;
   if (size > allowed) {
@@ -88,6 +102,23 @@ fn deform(particle: ptr<function, Particle>, material: Material) {
   (*particle).strain = deviator + volume / 3.0;
   (*particle).shear = shear;
   (*particle).bond = bond;
+}
+
+// Takes the swing out of lumps that hold together, at any size of lump. Viscosity strong enough for
+// that would need far shorter steps. Free fall and steady motion are left alone.
+fn settle(particle: ptr<function, Particle>, material: Material, change: vec3f) {
+  let strain = (*particle).strain;
+  let shear = (*particle).shear;
+  let load = sqrt(dot(strain, strain) + 2.0 * dot(shear, shear));
+  let hold = tensionLimit(material, (*particle).wetness, (*particle).bond);
+  let firmness = smoothstep(0.0, 0.03, hold) * smoothstep(0.0, 0.005, load);
+  let push = min(length(change), length(change - params.gravity));
+  let loss = FIRM_DAMPING * (1.0 - material.springiness) * firmness * push;
+  let kept = 1.0 - min(loss / max(length((*particle).velocity), 1e-9), 1.0);
+  (*particle).velocity *= kept;
+  (*particle).affineX *= kept;
+  (*particle).affineY *= kept;
+  (*particle).affineZ *= kept;
 }
 
 fn groundAt(position: vec3f) -> f32 {
@@ -140,6 +171,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (length(velocity) > params.sleepSpeed && atomicLoad(&restlessness[block]) < params.sleepDelay) {
     atomicStore(&restlessness[block], params.sleepDelay);
   }
+  let oldVelocity = particle.velocity;
   particle.velocity = velocity;
   particle.affineX = affine[0];
   particle.affineY = affine[1];
@@ -151,6 +183,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     mix(particle.wetness, soaked, SOAKING),
   );
   deform(&particle, material);
+  settle(&particle, material, velocity - oldVelocity);
 
   var position = particle.position + velocity;
   for (var i = 0u; i < MAX_COLLIDERS; i++) {

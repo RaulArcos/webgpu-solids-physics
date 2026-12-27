@@ -83,6 +83,8 @@ export const MaterialLayout = defineStruct('Material', {
   healing: 'f32',
   viscosity: 'f32',
   variation: 'f32',
+  /** 0 stays bent, 1 swings back. */
+  springiness: 'f32',
 });
 
 /** The same as in webgpu-water-physics, so both engines can use one buffer. */

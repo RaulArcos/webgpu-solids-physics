@@ -4,7 +4,11 @@ import type { Vec3 } from '../../src/math/vec3';
 import { createSimulationConfig, type SimulationOptions } from '../../src/simulation/config';
 import { GranularSimulation, type SolverOptions } from '../../src/simulation/granular-simulation';
 import { particleBytes, ParticleLayout } from '../../src/simulation/layouts';
-import { resolveMaterial, type MaterialName } from '../../src/simulation/material';
+import {
+  resolveMaterial,
+  type MaterialName,
+  type MaterialOptions,
+} from '../../src/simulation/material';
 import {
   groundBelow,
   restingStrain,
@@ -46,7 +50,7 @@ export interface ParticleSnapshot {
 
 export interface TestOptions
   extends Partial<SimulationOptions>, Partial<Omit<SolverOptions, 'materials' | 'ground'>> {
-  readonly materials?: readonly MaterialName[];
+  readonly materials?: readonly (MaterialName | MaterialOptions)[];
   /** `material` is an index into `materials`. */
   readonly fill?: readonly (Fill & { readonly index?: number })[];
   readonly focus?: Focus;
