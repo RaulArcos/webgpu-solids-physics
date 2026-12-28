@@ -245,7 +245,15 @@ export class BodySet {
       this.#attached[index] = null;
       return;
     }
-    const { position, rotation = NO_ROTATION, body, belt = 0, friction, measureLoad } = wanted;
+    const {
+      position,
+      rotation = NO_ROTATION,
+      body,
+      belt = 0,
+      friction,
+      measureLoad,
+      digs = 0,
+    } = wanted;
     const isNew = attached?.collider !== wanted || this.#isRestarted;
     if (isNew || !attached) {
       attached = { collider: wanted, position, rotation };
@@ -263,6 +271,7 @@ export class BodySet {
       friction: friction === undefined ? 0 : Math.max(friction, NO_FRICTION),
       belt: (belt * timeStep) / cellSize,
       measured: body || measureLoad ? 1 : 0,
+      digs: Math.min(Math.max(digs, 0), 1),
       moveRate: (length(subtract(position, attached.position)) / cellSize) * perStep,
       turnRate: length(turn) * perStep,
       heldOffset: offset,

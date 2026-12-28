@@ -31,12 +31,18 @@ describe.skipIf(!device)('solids that both engines share', () => {
         },
       );
       await running.run(2.5);
+      // The barge still bobs up and down by a few centimetres.
+      let y = 0;
+      for (let i = 0; i < 6; i++) {
+        await running.run(0.25);
+        y += barge.position[1] / 6;
+      }
       const grains = await running.grainPositions();
       const weight = -(running.layer.loadOn(barge)?.force[1] ?? 0);
       running.destroy();
-      const [x, y, z] = barge.position;
+      const [x, middle, z] = barge.position;
       const inside = grains.filter(
-        (at) => Math.abs(at[0] - x) < 0.35 && Math.abs(at[2] - z) < 0.25 && at[1] > y - 0.1,
+        (at) => Math.abs(at[0] - x) < 0.35 && Math.abs(at[2] - z) < 0.25 && at[1] > middle - 0.1,
       );
       return { y, weight, held: inside.length / Math.max(grains.length, 1) };
     };

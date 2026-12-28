@@ -26,7 +26,7 @@ The solver uses cells, substeps, and the mass of one particle of water. `simulat
 ## One frame
 
 1. **Sort** (`cell-sorter.ts`), every `sortEvery` frames: a counting sort by grid cell, so that neighbours in space are neighbours in memory.
-2. **`disturb-blocks.wgsl`**: colliders that move and the pointer wake what they touch.
+2. **`disturb-blocks.wgsl`**: colliders that move and the pointer wake what they touch, unless there are no grains in it. Without that check, every hull kept the water around it awake.
 3. As many substeps as fit in the elapsed time:
    1. **`particles-to-grid.wgsl`**: each particle adds mass, momentum and internal forces to the 27 nodes around it.
    2. **`update-grid.wgsl`**: gravity, stirring, colliders and friction with them.
@@ -78,7 +78,7 @@ With `terrain`, `living-land.ts` keeps one `LandColumn` of 12 bytes for every co
 4. `remove-grains` frees the grains of ground that became firm. The next sort puts them last, and `seed-grains` takes from there to fill ground that became loose. Seeds start with the strain that carries what is above them, so nothing sinks.
 5. `draw-seabed` tells the water where there is land now.
 
-Before the window moves, there is one more survey where it was, so that nothing gets left behind. Grains in a `Hold` are never weighed or removed.
+Before the window moves, there is one more survey where it was, so that nothing gets left behind. Grains in a `Hold` are never weighed or removed. Ground comes loose in whole blocks, but `land-surface.wgsl` fades from grains to surface around the focus itself, which moves evenly.
 
 `land-surface.ts` draws all of it from the same buffer, as rings of a grid around the camera that get coarser further out. Columns that changed while they are loose are left out. There, one sees the grains and the bedrock below them.
 
@@ -89,6 +89,8 @@ A `Body` is a set of colliders that move as one. `body.ts` adds up their mass an
 - What a collider has in common with the water engine stays in `ColliderLayout`. Everything else, such as the body it belongs to, its belt and its load, is in a second buffer, `AttachmentLayout`.
 - Parts that are moved by hand, such as an arm, glide to their new place over the substeps of a frame.
 - The ground below the loose layer is not made of particles, so `move-bodies.wgsl` solves contacts with it.
+- Each body has its own workgroup there. When one of them moved all bodies in turn, six machines took five times as long as two.
+- A part with `digs` stands on the firm ground and not on the loose layer, and feels only a share of what pushes it up. With all of it a blade skates over the ground, and with none a loader dives in nose first.
 - `take-reaction.wgsl` reads the momentum that grid nodes gave to each collider. The average over 50 ms goes back to the page as `load`. Grains near a measured collider stay awake, because sleeping ones push on nothing.
 - **Walls need two grid cells.** A node inside a solid is pushed out through the nearest face. In a thin wall that can be the wrong one, and then nothing holds the grains. The `bucket` shape knows its inside, so it gets by with one and a half.
 - Hydraulics are up to the page. `demos/excavator/excavator.ts` works out the torque at each hinge from `load`, and slows the joint down as it nears the limit.
@@ -128,7 +130,7 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 - One grain on screen is not one grain in the solver. A particle stands for a clump about half a grid cell wide, and layers thinner than two cells are unreliable. That also limits how fine a channel water can cut.
 - Material is slightly springy, because real stiffness would need far smaller steps.
-- The layer takes 16 colliders of its own, and leaves out any more. The excavator and the truck of `demos/island` use all of them.
+- The layer takes 32 colliders of its own, and leaves out any more.
 - Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
 - Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
 - The water feels a barge as a plain box, which digs its bow in at speed. `BOW_LIFT` in `demos/coast/barge.ts` stands for the sloping bow of a real one.

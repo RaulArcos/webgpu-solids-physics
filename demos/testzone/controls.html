@@ -16,6 +16,20 @@
     </select>
   </label>
   <label class="field"
+    ><span data-text="amount">Particles</span>
+    <select data-setting="amount">
+      <option value="full" data-text="full">All</option>
+      <option value="half" data-text="half">Half</option>
+    </select>
+  </label>
+  <label class="field"
+    ><span data-text="edge">Edge of the area</span>
+    <select data-setting="edge">
+      <option value="smooth" data-text="smooth">Smooth</option>
+      <option value="steps" data-text="steps">In steps</option>
+    </select>
+  </label>
+  <label class="field"
     ><span data-text="waves">Waves</span>
     <input type="range" data-setting="waves" min="0" max="1" step="0.05" value="0.35" />
   </label>
@@ -25,24 +39,37 @@
   </div>
 </details>
 <section class="controls operator">
-  <div class="choice" role="group" aria-label="Machine">
-    <button type="button" data-machine="excavator" aria-pressed="true" data-text="excavator">
-      Excavator
-    </button>
-    <button type="button" data-machine="truck" aria-pressed="false" data-text="truck">Truck</button>
-    <button type="button" data-machine="boat" aria-pressed="false" data-text="boat">Boat</button>
-  </div>
+  <label class="field"
+    ><span data-text="drive">Drive</span>
+    <select data-setting="machine">
+      <optgroup data-label="onLand">
+        <option value="excavator" data-text="excavator"></option>
+        <option value="truck" data-text="truck"></option>
+        <option value="bulldozer" data-text="bulldozer"></option>
+        <option value="loader" data-text="loader"></option>
+        <option value="roller" data-text="roller"></option>
+      </optgroup>
+      <optgroup data-label="atSea">
+        <option value="barge" data-text="barge"></option>
+        <option value="hopper" data-text="hopper"></option>
+        <option value="dinghy" data-text="dinghy"></option>
+        <option value="workboat" data-text="workboat"></option>
+        <option value="freighter" data-text="freighter"></option>
+        <option value="container" data-text="container"></option>
+      </optgroup>
+    </select>
+  </label>
   <div class="gauges" aria-live="off">
-    <p data-for="excavator">
+    <p data-for="excavator loader">
       <span data-text="bucket">Bucket</span> <output data-gauge="bucket">0 t</output>
     </p>
-    <p data-for="truck boat">
+    <p data-for="truck bulldozer loader roller sea">
       <span data-text="speed">Speed</span> <output data-gauge="speed"></output>
     </p>
-    <p data-for="truck excavator">
+    <p data-for="truck excavator loader">
       <span data-text="truckCargo">On the truck</span> <output data-gauge="truckCargo">0 t</output>
     </p>
-    <p data-for="boat excavator">
+    <p data-for="barge hopper excavator">
       <span data-text="cargo">On the boat</span> <output data-gauge="cargo">0 t</output>
     </p>
   </div>
@@ -81,6 +108,28 @@
         <span data-text="lower">Lower the bed</span><kbd>↓</kbd>
       </button>
     </div>
+    <div role="group" aria-label="Blade" class="arm" data-for="bulldozer">
+      <button type="button" data-lever="boom+">
+        <span data-text="bladeUp">Blade up</span><kbd>↑</kbd>
+      </button>
+      <button type="button" data-lever="boom-">
+        <span data-text="bladeDown">Blade down</span><kbd>↓</kbd>
+      </button>
+    </div>
+    <div role="group" aria-label="Loader arms" class="arm" data-for="loader">
+      <button type="button" data-lever="boom+">
+        <span data-text="armsUp">Arms up</span><kbd>↑</kbd>
+      </button>
+      <button type="button" data-lever="boom-">
+        <span data-text="armsDown">Arms down</span><kbd>↓</kbd>
+      </button>
+      <button type="button" data-lever="bucket-">
+        <span data-text="curl">Curl</span><kbd>Q</kbd>
+      </button>
+      <button type="button" data-lever="bucket+">
+        <span data-text="dump">Dump</span><kbd>E</kbd>
+      </button>
+    </div>
     <div role="group" aria-label="Drive" class="tracks">
       <button type="button" data-lever="drive+">
         <span data-text="ahead">Forward</span><kbd>W</kbd>
@@ -96,7 +145,7 @@
       </button>
     </div>
   </div>
-  <label class="field" data-for="excavator truck"
+  <label class="field" data-for="land"
     ><span data-text="goTo">Go to</span>
     <select data-setting="place">
       <option value="sand" data-text="sand">Sand</option>

@@ -35,6 +35,12 @@ interface ColliderBase {
    * Forwards is towards the solid's own x axis.
    */
   belt?: number;
+  /**
+   * For the blade or bucket of a machine on ground that can be dug everywhere (`terrain`). Such a part
+   * goes through the loose ground, where other parts stand on it. From just above 0 to 1: how easily it
+   * goes deeper, since solids thinner than two grid cells leak but a real cutting edge is thin.
+   */
+  digs?: number;
   /** Makes it part of a machine. `position` and `rotation` are then relative to that. */
   body?: Body;
   /** Keep `load` up to date. Always on for the parts of a `body`. */

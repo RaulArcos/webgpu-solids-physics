@@ -16,6 +16,7 @@ import {
   FIRST_BORROWED,
   grainColliderWgsl,
   MAX_BORROWED,
+  MAX_BODIES,
   MAX_COLLIDERS,
   MAX_MATERIALS,
   MaterialLayout,
@@ -464,6 +465,7 @@ export class GranularSimulation {
           attachments,
           bodyBuffer,
           this.land?.cover ?? groundBuffer,
+          groundBuffer,
         ],
       ),
       coupling: shared
@@ -514,7 +516,7 @@ export class GranularSimulation {
         device,
         'disturb blocks',
         [...base, ...colliderModule, attachmentWgsl, disturbBlocksWgsl],
-        [paramsBuffer, this.#restlessness, colliderBuffer, attachments],
+        [paramsBuffer, this.#restlessness, colliderBuffer, attachments, grid],
       ),
       sleepBlocks: createStage(
         device,
@@ -811,7 +813,7 @@ export class GranularSimulation {
       runStage(pass, coupling.returnReactions);
     }
     runStage(pass, stages.moveColliders);
-    if (this.colliders.bodies.active) runStage(pass, stages.moveBodies);
+    if (this.colliders.bodies.active) runWorkgroups(pass, stages.moveBodies, MAX_BODIES);
     if (this.#active) this.#active.runParticles(pass, stages.gridToParticles);
     else if (this.#particleCount > 0) runStage(pass, stages.gridToParticles, this.#particleCount);
   }

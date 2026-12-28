@@ -172,6 +172,9 @@ fn wallAt(position: vec3f) -> ThinWall {
     if (shape != SHAPE_BUCKET && shape != SHAPE_CONTAINER) {
       continue;
     }
+    if (distance(position, colliders[i].center) > colliders[i].radius + WALL_REACH) {
+      continue;
+    }
     let surface = colliderSurface(loadCollider(i), position);
     if (surface.distance < nearest) {
       nearest = surface.distance;
@@ -285,7 +288,9 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
 
   var position = particle.position + velocity;
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (colliders[i].shape == SHAPE_NONE) {
+    // Loading a whole collider costs more than this, and most are far away.
+    if (colliders[i].shape == SHAPE_NONE ||
+      distance(position, colliders[i].center) > colliders[i].radius) {
       continue;
     }
     let surface = colliderSurface(loadCollider(i), position);

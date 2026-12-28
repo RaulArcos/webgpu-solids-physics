@@ -30,7 +30,7 @@ export interface Helm {
   rudder: number;
 }
 
-const DENSITY = (1000 * DRAUGHT) / HULL[1];
+export const DENSITY = (1000 * DRAUGHT) / HULL[1];
 const WALL = 0.38;
 /** The wheelhouse stands on a gantry over the stern, so the hold runs all the way below it. */
 const CABIN = { x: -3.1, from: 1.75, to: 3.35, length: 1.3 } as const;
@@ -142,10 +142,14 @@ export class Barge implements Obstacle {
    * a large world that is simulated, so it has to stay there with it.
    */
   hold(on: boolean): void {
+    if (on === (this.collider.density === undefined)) return;
     this.collider.density = on ? undefined : DENSITY;
+    // A new position makes the engine look at the density again.
+    this.collider.position = [...this.collider.position];
   }
 
   reset(): void {
+    this.collider.density = DENSITY;
     this.moored = true;
     this.#cargo = this.#idle = 0;
     this.#velocity = [0, 0, 0];

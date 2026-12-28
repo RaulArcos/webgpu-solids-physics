@@ -248,6 +248,13 @@ fn colliderSurface(collider: Collider, point: vec3f) -> Surface {
     return Surface(fromCenter - collider.radius, offset / fromCenter);
   }
   let local = unrotate(collider.rotation, offset);
+  // The same for the box around long hulls, whose exact shape takes many steps.
+  if (isBoat(collider.shape)) {
+    let beyond = boxDistance(local, collider.extent);
+    if (beyond > 1.0) {
+      return Surface(beyond, offset / fromCenter);
+    }
+  }
   var surface: Surface;
   if (collider.shape == SHAPE_BOX) {
     surface = boxSurface(local, collider.extent);

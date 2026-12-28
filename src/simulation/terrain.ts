@@ -39,6 +39,11 @@ export interface TerrainOptions {
    * less than half of the `detailArea`. Defaults to 9.
    */
   readonly reach?: number;
+  /**
+   * Metres along the edge of that where the surface gives way to the grains bit by bit, so that one does
+   * not see it follow. Defaults to 2, and 0 changes over at once.
+   */
+  readonly blend?: number;
   /** How far machines sink into loose ground at most, in metres. Defaults to 0.05. */
   readonly give?: number;
   /** Name of the material of the pavement. */
@@ -74,6 +79,7 @@ export function toLand(
     seaLevel,
     depth,
     reach,
+    blend: Math.max(options.blend ?? 2, 0),
     give,
     edgeLine: options.edgeLine ?? 0,
     pavement: pavement === undefined ? materials.length : indexOf(pavement),

@@ -1,6 +1,6 @@
 import { defineStruct, StructArray } from '../gpu/struct';
 import type { GranularSimulation } from '../simulation/granular-simulation';
-import { LandLayout, materialWgsl } from '../simulation/layouts';
+import { BLOCK_SIZE, LandLayout, materialWgsl } from '../simulation/layouts';
 import type { LivingLand } from '../simulation/living-land';
 import landWgsl from '../simulation/shaders/land.wgsl?raw';
 import { FrameLayout } from './layouts';
@@ -98,6 +98,7 @@ export class LandSurface {
       code: [
         FrameLayout.wgsl,
         RingLayout.wgsl,
+        `const BLOCK_SIZE = ${BLOCK_SIZE}u;`,
         LandLayout.wgsl,
         materialWgsl,
         landWgsl,

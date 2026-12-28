@@ -133,6 +133,8 @@ export const AttachmentLayout = defineStruct('Attachment', {
   belt: 'f32',
   /** 1 to keep track of the load. */
   measured: 'u32',
+  /** Above 0 to touch only the firm ground below the loose one. 1 to feel no grains from below. */
+  digs: 'f32',
   /** Cells and radians per substep on the way to the new place. */
   moveRate: 'f32',
   turnRate: 'f32',
@@ -161,10 +163,10 @@ export const BodyLayout = defineStruct('Body', {
 
 export const MAX_BODIES = 8;
 
-export const MAX_COLLIDERS = 32;
+export const MAX_COLLIDERS = 48;
 
 /** In a tank of water, slots from here on hold copies of the colliders of that engine. */
-export const FIRST_BORROWED = 16;
+export const FIRST_BORROWED = 32;
 /** How many colliders the water engine has. */
 export const MAX_BORROWED = 16;
 
@@ -222,6 +224,8 @@ export const LandLayout = defineStruct('Land', {
   reach: 'f32',
   /** And turns firm again from here on. */
   release: 'f32',
+  /** Cells over which the surface gives way to the grains, or 0 to change over at once. */
+  blend: 'f32',
   seaLevel: 'f32',
   /** How far machines sink into loose ground at most. */
   give: 'f32',
@@ -256,6 +260,6 @@ export const HoldLayout = defineStruct('Hold', {
   high: 'vec3f',
 });
 
-export const MAX_HOLDS = 4;
+export const MAX_HOLDS = 8;
 
 export const holdsWgsl = `${HoldLayout.wgsl}const MAX_HOLDS = ${MAX_HOLDS};\n`;

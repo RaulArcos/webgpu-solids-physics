@@ -49,6 +49,8 @@ export interface LandOptions {
   readonly resolution: number;
   /** Metres from the focus to each side in which the ground is loose. */
   readonly reach: number;
+  /** Metres along the edge of it where the surface gives way to the grains bit by bit. */
+  readonly blend: number;
   /** Deepest loose ground in metres. */
   readonly depth: number;
   /** Metres that machines sink into loose ground at most. */
@@ -175,6 +177,7 @@ export class LivingLand {
     this.#values.set(0, {
       reach: options.reach / cellSize,
       release: options.reach / cellSize + LINGER * BLOCK_SIZE,
+      blend: options.blend / cellSize,
       seaLevel: options.seaLevel / cellSize,
       give: options.give / cellSize,
       capacity: sources.capacity,
@@ -275,6 +278,8 @@ export class LivingLand {
       focus: [(focus[0] - tankOrigin[0]) / cellSize, (focus[1] - tankOrigin[2]) / cellSize],
       holdCount: Math.min(held.length, MAX_HOLDS),
     });
+    // The surface is drawn around it in every frame.
+    this.device.queue.writeBuffer(this.settings, 0, this.#values.data);
   }
 
   /** Where the window will be after the next survey. Call before it, and after `update`. */

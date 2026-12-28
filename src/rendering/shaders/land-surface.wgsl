@@ -53,6 +53,18 @@ fn heightAt(place: vec2f, isBed: bool) -> f32 {
   return mix(mix(heights.x, heights.y, f.x), mix(heights.z, heights.w, f.x), f.y);
 }
 
+// Cells by which the surface dives below the grains that are drawn there. Loose ground comes and goes in
+// blocks, but this follows the focus evenly.
+const DIVE = 1.5;
+// Further out than this, the ground may already be firm again.
+const LAG = 2.0 * f32(BLOCK_SIZE);
+
+fn diveAt(place: vec2f) -> f32 {
+  let away = abs(place - area.focus);
+  let inwards = area.release - LAG - max(away.x, away.y);
+  return select(1.0, saturate(inwards / max(area.blend, 1e-3)), area.blend > 0.0);
+}
+
 fn toPavement(place: vec2f) -> f32 {
   let low = floor(place - 0.5);
   let f = place - 0.5 - low;
@@ -77,7 +89,10 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index
   }
   let place = rings[index].corner + corner * spacing;
   let isBed = half == 0.0;
-  let world = vec3f(place.x, heightAt(place, isBed), place.y) * frame.cellSize + frame.tankMin;
+  let column = land[indexAt(place)].state;
+  let isUnder = !isBed && (column & LOOSE) != 0u && (column & CHANGED) != 0u;
+  let height = heightAt(place, isBed) - select(0.0, DIVE * diveAt(place), isUnder);
+  let world = vec3f(place.x, height, place.y) * frame.cellSize + frame.tankMin;
   let view = frame.view * vec4f(world, 1.0);
   return LandVertex(frame.projection * view, world, -view.z, u32(isBed));
 }
@@ -94,7 +109,8 @@ fn fragmentMain(in: LandVertex) -> LandOutput {
   let own = land[indexAt(place)].state;
   let isLoose = (own & LOOSE) != 0u;
   // The bedrock goes on below the sides of a hole.
-  let isShown = select(!isLoose || (own & CHANGED) == 0u, isLoose, in.isBed == 1u);
+  let isCovered = !isLoose || (own & CHANGED) == 0u || diveAt(place) < 1.0;
+  let isShown = select(isCovered, isLoose, in.isBed == 1u);
   if (any(place < vec2f(0.0)) || any(place >= size) || !isShown) {
     discard;
   }

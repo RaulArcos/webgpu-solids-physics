@@ -127,4 +127,25 @@ describe.skipIf(!device)('bodies', () => {
     const height = data[start + 1]! * config.cellSize + config.tankOrigin[1];
     expect(height).toBeCloseTo(1.25 + 1.6, 2);
   });
+
+  it('push a tool that digs into the ground, where others stay on top', async () => {
+    const depthOf = async (digs: number) => {
+      const simulation = createYard();
+      const body: Body = { position: [0, 1.25, 0] };
+      const plate: BoxCollider = {
+        shape: 'box',
+        body,
+        position: [0, 0.5, 0],
+        size: [1, 1, 1.6],
+        density: 1500,
+        digs,
+      };
+      await play(simulation, [plate], 1.5);
+      simulation.destroy();
+      return 1.2 - body.position[1];
+    };
+    const [resting, digging] = [await depthOf(0), await depthOf(0.95)];
+    expect(resting).toBeLessThan(0.35);
+    expect(digging).toBeGreaterThan(resting + 0.2);
+  });
 });

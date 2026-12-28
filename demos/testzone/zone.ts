@@ -228,5 +228,8 @@ export const PLACES = {
 } as const satisfies Record<string, readonly [Place, Place, number]>;
 export type PlaceName = keyof typeof PLACES;
 
+/** Where the other machines go: metres ahead of the excavator, and to its right. */
+export const BESIDE = { bulldozer: [-9, 0], loader: [-9, 6], roller: [-8, -6] } as const;
+
 /** World position on the surface. */
 export const onSurface = ([x, z]: Place): Vec3 => [x, surface(x, z), z];

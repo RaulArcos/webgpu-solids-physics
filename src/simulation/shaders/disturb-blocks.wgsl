@@ -4,6 +4,20 @@
 @group(0) @binding(1) var<storage, read_write> restlessness: array<atomic<u32>>;
 @group(0) @binding(2) var<storage, read> colliders: array<Collider, MAX_COLLIDERS>;
 @group(0) @binding(3) var<storage, read> attachments: array<Attachment, MAX_COLLIDERS>;
+@group(0) @binding(4) var<storage, read> grid: array<vec4f>;
+
+// The grid also remembers the mass of grains that sleep.
+fn hasGrains(corner: vec3u) -> bool {
+  for (var i = 0u; i < BLOCK_SIZE * BLOCK_SIZE * BLOCK_SIZE; i++) {
+    let place = vec3u(i % BLOCK_SIZE, (i / BLOCK_SIZE) % BLOCK_SIZE, i / (BLOCK_SIZE * BLOCK_SIZE));
+    let cell = corner + place;
+    if (all(cell < params.gridSize) &&
+      grid[cell.x + params.gridSize.x * (cell.y + params.gridSize.y * cell.z)].w > 0.0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 fn isDisturbed(center: vec3f) -> bool {
   let reach = f32(BLOCK_SIZE);
@@ -41,6 +55,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let before = atomicLoad(&restlessness[id.x]);
   let left = before & RESTLESS;
   let entering = (before / ENTERING) & 3u;
-  let touch = select(0u, TOUCHED, isDisturbed(center));
+  // A hull reaches into many blocks that hold nothing but water.
+  let isTouched = isDisturbed(center) && hasGrains(block * BLOCK_SIZE);
+  let touch = select(0u, TOUCHED, isTouched);
   atomicStore(&restlessness[id.x], (max(left, 1u) - 1u) | ((max(entering, 1u) - 1u) * ENTERING) | touch);
 }

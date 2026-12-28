@@ -7,6 +7,8 @@ Sand, dirt, gravel, clay, mud and snow for the browser. MLS-MPM on WebGPU comput
   <img src="docs/images/shore.gif" width="49%" alt="A dump truck drives through shallow water and up the beach, leaving a wake and tracks in the sand">
 </p>
 
+**[Try it now](https://raularcos.github.io/solids-demos/)**: all the demos, running in your browser.
+
 Both are from the `testzone` demo on High, with 1.4 million water particles from webgpu-water-physics. The digging is shown at twice the speed. A slower GPU shows them in slow motion.
 
 No runtime dependencies, about 55 kB gzipped.
@@ -72,7 +74,9 @@ solids.colliders.push(left, right);
 right.belt = -1; // Turns on the spot.
 ```
 
-[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. Heavy machines need `firmness` below, or they sink in. A tank holds 32 colliders and 8 bodies, or 16 colliders together with water.
+[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. Heavy machines need `firmness` below, or they sink in. A tank holds 48 colliders and 8 bodies, or 32 colliders together with water.
+
+The grid makes thin blades and teeth thicker than they are, so they would skate over the ground. `digs`, from 0 to 1, lets a part cut in: the higher it is, the less the ground below holds it up.
 
 All options are documented in [`src/solids.ts`](src/solids.ts) and [`src/pile.ts`](src/pile.ts).
 
@@ -155,12 +159,12 @@ const layer = createSolidsLayer({
 });
 ```
 
-- The ground is a surface that turns into grains around `layer.focus`, up to `reach` metres to each side, and back into a surface behind it. What was dug, dumped or driven over stays that way.
+- The ground is a surface that turns into grains around `layer.focus`, up to `reach` metres to each side, and back into a surface behind it. What was dug, dumped or driven over stays that way. Over `blend` metres along that edge, the surface sinks below the grains bit by bit, so that one does not see it follow. 0 turns that off.
 - The sea flows into what is dug next to it. `isDry` marks hollows that lie below the sea without being part of it.
 - `holds` are rooms that belong to a machine, such as the bed of a truck. What is in them does not become part of the ground.
 - `particleCount` is the number of grains right now. `ground`, `fill` and `emitters` do nothing.
 
-[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with an excavator, a dump truck and a cargo boat. `npm run build:testzone` builds it as a page of its own.
+[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with eleven machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader and a road roller. At sea there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a freighter and a 27 m container ship. `npm run build:testzone` builds it as a page of its own.
 
 This needs a version of webgpu-water-physics with the `extensions` option, and `seabed` for large worlds.
 

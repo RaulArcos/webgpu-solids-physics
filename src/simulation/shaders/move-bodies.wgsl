@@ -6,7 +6,9 @@
 @group(0) @binding(2) var<storage, read_write> reactions: array<Reaction, MAX_COLLIDERS>;
 @group(0) @binding(3) var<storage, read_write> attachments: array<Attachment, MAX_COLLIDERS>;
 @group(0) @binding(4) var<storage, read_write> bodies: array<Body, MAX_BODIES>;
+// What most parts stand on, and in x of the other one the firm ground below what can be dug.
 @group(0) @binding(5) var<storage, read> ground: array<vec2f>;
+@group(0) @binding(6) var<storage, read> firmGround: array<vec2f>;
 
 // Seconds over which the loads that are read back are averaged.
 const LOAD_SECONDS = 0.05;
@@ -29,6 +31,9 @@ var<private> orientation: vec4f;
 // Speeds that each part has within the body, in world directions.
 var<private> partVelocity: array<vec3f, MAX_COLLIDERS>;
 var<private> partSpin: array<vec3f, MAX_COLLIDERS>;
+// Slots of the solids that this body is made of.
+var<private> parts: array<u32, MAX_COLLIDERS>;
+var<private> partCount: u32;
 var<private> forces: array<vec3f, MAX_COLLIDERS>;
 var<private> torques: array<vec3f, MAX_COLLIDERS>;
 
@@ -45,27 +50,32 @@ fn applyInverseInertia(body: u32, torque: vec3f) -> vec3f {
   return rotate(orientation, bodies[body].inverseInertia * own);
 }
 
-fn groundAt(position: vec3f) -> f32 {
+fn heightOf(column: vec2u, digs: bool) -> f32 {
+  let index = columnIndex(column);
+  return select(ground[index][BODY_GROUND], firmGround[index].x, digs);
+}
+
+fn groundAt(position: vec3f, digs: bool) -> f32 {
   let last = vec2f(params.worldSize.xz) - 1.0;
   let p = clamp(position.xz - 0.5, vec2f(0.0), last);
   let low = vec2u(p);
   let high = min(low + 1u, vec2u(last));
   let f = p - vec2f(low);
   return mix(
-    mix(ground[columnIndex(low)][BODY_GROUND], ground[columnIndex(vec2u(high.x, low.y))][BODY_GROUND], f.x),
-    mix(ground[columnIndex(vec2u(low.x, high.y))][BODY_GROUND], ground[columnIndex(high)][BODY_GROUND], f.x),
+    mix(heightOf(low, digs), heightOf(vec2u(high.x, low.y), digs), f.x),
+    mix(heightOf(vec2u(low.x, high.y), digs), heightOf(high, digs), f.x),
     f.y,
   );
 }
 
-fn groundNormal(point: vec3f) -> vec3f {
+fn groundNormal(point: vec3f, digs: bool) -> vec3f {
   var rise = vec2f(0.0);
   for (var side = 0u; side < 4u; side++) {
     let axis = side / 2u;
     let sign = select(-1.0, 1.0, (side & 1u) == 0u);
     var step = vec3f(0.0);
     step[axis * 2u] = sign;
-    rise[axis] += sign * groundAt(point - step);
+    rise[axis] += sign * groundAt(point - step, digs);
   }
   return normalize(vec3f(rise.x, 2.0, rise.y));
 }
@@ -105,11 +115,12 @@ fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
 // The solid ground below the grains, and the walls of the tank.
 fn standOnGround(body: u32, part: u32) {
   let middle = colliders[part].center;
+  let digs = attachments[part].digs > 0.0;
   let radius = colliders[part].radius;
   let size = vec3f(params.worldSize);
   let isNearWall = any(middle.xz - radius < vec2f(0.0)) || any(middle.xz + radius > size.xz);
   // Slopes can be higher next to the middle than below it.
-  if (!isNearWall && middle.y - 2.5 * radius > groundAt(middle)) {
+  if (!isNearWall && middle.y - 2.5 * radius > groundAt(middle, digs)) {
     return;
   }
   var extent = colliders[part].extent;
@@ -126,11 +137,11 @@ fn standOnGround(body: u32, part: u32) {
       var normal = vec3f(0.0);
       var depth = 0.0;
       if (surface == 0u) {
-        let height = groundAt(point);
+        let height = groundAt(point, digs);
         if (point.y >= height) {
           continue;
         }
-        normal = groundNormal(point);
+        normal = groundNormal(point, digs);
         depth = (height - point.y) * normal.y;
       } else {
         let axis = ((surface - 1u) / 2u) * 2u;
@@ -193,21 +204,19 @@ fn moveBody(body: u32) {
 
   var force = bodies[body].push;
   var torque = bodies[body].twist;
-  for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (attachments[i].body == body + 1u) {
-      force += forces[i];
-      torque += torques[i] + cross(colliders[i].center - center, forces[i]);
-      advancePart(i);
-    }
+  for (var n = 0u; n < partCount; n++) {
+    let i = parts[n];
+    force += forces[i];
+    torque += torques[i] + cross(colliders[i].center - center, forces[i]);
+    advancePart(i);
   }
   velocity += force * bodies[body].inverseMass + params.gravity;
   spin += applyInverseInertia(body, torque);
 
   for (var round = 0; round < CONTACT_ROUNDS; round++) {
-    for (var i = 0u; i < MAX_COLLIDERS; i++) {
-      if (attachments[i].body == body + 1u) {
-        standOnGround(body, i);
-      }
+    for (var n = 0u; n < partCount; n++) {
+      let i = parts[n];
+      standOnGround(body, i);
     }
   }
   velocity *= min(1.0, MAX_BODY_SPEED / max(length(velocity), 1e-9));
@@ -221,29 +230,34 @@ fn moveBody(body: u32) {
   bodies[body].velocity = velocity;
   bodies[body].spin = spin;
 
-  for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (attachments[i].body == body + 1u) {
-      let place = position + rotate(orientation, attachments[i].heldOffset);
-      colliders[i].center = place;
-      colliders[i].rotation = multiply(orientation, attachments[i].heldRotation);
-      colliders[i].velocity = velocity + cross(spin, place - center) + partVelocity[i];
-      colliders[i].angularVelocity = spin + partSpin[i];
-    }
+  for (var n = 0u; n < partCount; n++) {
+    let i = parts[n];
+    let place = position + rotate(orientation, attachments[i].heldOffset);
+    colliders[i].center = place;
+    colliders[i].rotation = multiply(orientation, attachments[i].heldRotation);
+    colliders[i].velocity = velocity + cross(spin, place - center) + partVelocity[i];
+    colliders[i].angularVelocity = spin + partSpin[i];
   }
 }
 
+// Bodies do not touch each other here, so each has its own workgroup.
 @compute @workgroup_size(1)
-fn main() {
+fn main(@builtin(workgroup_id) id: vec3u) {
+  let body = id.x;
+  // The first one also measures the solids that belong to no body.
+  let loose = select(body + 1u, 0u, body == 0u);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (attachments[i].measured == 1u) {
+    let owner = attachments[i].body;
+    if (owner == body + 1u) {
+      parts[partCount] = i;
+      partCount++;
+    }
+    if (attachments[i].measured == 1u && (owner == body + 1u || owner == loose)) {
       forces[i] = takeForce(i);
       torques[i] = takeTorque(i) * colliders[i].radius;
     }
   }
-  for (var body = 0u; body < MAX_BODIES; body++) {
-    if (bodies[body].inverseMass <= 0.0) {
-      continue;
-    }
+  if (bodies[body].inverseMass > 0.0) {
     if (isBodyCovered(bodies[body].position)) {
       moveBody(body);
     } else {
@@ -252,7 +266,8 @@ fn main() {
   }
   let share = 1.0 - exp(-params.timeStep / LOAD_SECONDS);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (attachments[i].measured == 1u) {
+    let owner = attachments[i].body;
+    if (attachments[i].measured == 1u && (owner == body + 1u || owner == loose)) {
       attachments[i].force += (forces[i] - attachments[i].force) * share;
       attachments[i].torque += (torques[i] - attachments[i].torque) * share;
     }

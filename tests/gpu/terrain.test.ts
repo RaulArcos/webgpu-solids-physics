@@ -148,7 +148,7 @@ describe.skipIf(!device)('ground that can be dug everywhere', () => {
     expect(there.length).toBeGreaterThan(5000);
   });
 
-  it('lets the sea into what is dug next to it, and only there', async () => {
+  it('lets the sea into what is dug next to it, and only there', { timeout: 90_000 }, async () => {
     const hollow = (x: number, z: number) => Math.hypot(x - 4, z) < 1;
     const canal = (x: number, z: number) => x < 1.5 && Math.abs(z) < 1;
     const height = (x: number, z: number) =>
@@ -167,7 +167,8 @@ describe.skipIf(!device)('ground that can be dug everywhere', () => {
         },
       },
     );
-    await tank.run(9);
+    // The rest of the sea only follows slowly, or it would overflow. This one has a very short edge.
+    await tank.run(45);
     const columns = await readLand();
     const wet = (list: Columns) =>
       list.filter(({ state }) => (state & WET) !== 0).length / list.length;
