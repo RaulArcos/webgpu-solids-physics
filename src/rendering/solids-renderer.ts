@@ -7,7 +7,6 @@ import type { BorrowedCollider, GranularSimulation } from '../simulation/granula
 import {
   bodyWgsl,
   colliderStructWgsl,
-  FIRST_BORROWED,
   MAX_COLLIDERS,
   materialWgsl,
   particleWgsl,
@@ -386,7 +385,6 @@ function createPipelines(device: GPUDevice, target: RenderTarget, packed: boolea
         colliderStructWgsl,
         colliderWgsl,
         bodyWgsl,
-        `const FIRST_BORROWED = ${FIRST_BORROWED}u;\n`,
         grainWgsl,
         particleQuadWgsl,
       ],

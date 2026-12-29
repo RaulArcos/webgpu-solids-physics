@@ -28,12 +28,14 @@ The solver uses cells, substeps, and the mass of one particle of water. `simulat
 1. **Sort** (`cell-sorter.ts`), every `sortEvery` frames: a counting sort by grid cell, so that neighbours in space are neighbours in memory.
 2. **`disturb-blocks.wgsl`**: colliders that move and the pointer wake what they touch, unless there are no grains in it. Without that check, every hull kept the water around it awake.
 3. As many substeps as fit in the elapsed time:
-   1. **`particles-to-grid.wgsl`**: each particle adds mass, momentum and internal forces to the 27 nodes around it.
+   1. **`particles-to-grid.wgsl`**: each particle adds mass, momentum and internal forces to the 27 nodes around it. A workgroup first adds up its 64 particles in its own fast memory. The few that are too far from the others for that are written one by one.
    2. **`update-grid.wgsl`**: gravity, stirring, colliders and friction with them.
    3. **`couple-water.wgsl`**, only with water: buoyancy and drag between the two grids.
    4. **`move-colliders.wgsl`** and **`move-bodies.wgsl`**: loose solids and machines take the momentum they were given.
    5. **`grid-to-particles.wgsl`**: particles move, and their strain is brought back to what friction and cohesion can hold.
    6. **`sleep-blocks.wgsl`**, every few substeps: decides which blocks of 4³ cells rest.
+
+Packed particles are stored in rows: the positions of all of them first, then all velocities, and so on (`packed-particle.wgsl`). Stages that need only one of these do not read the rest.
 
 ## The material
 
@@ -90,6 +92,8 @@ A `Body` is a set of colliders that move as one. `body.ts` adds up their mass an
 - Parts that are moved by hand, such as an arm, glide to their new place over the substeps of a frame.
 - The ground below the loose layer is not made of particles, so `move-bodies.wgsl` solves contacts with it.
 - Each body has its own workgroup there. When one of them moved all bodies in turn, six machines took five times as long as two.
+- A body keeps the grains around it awake even when it stands still, because sleeping grains push on nothing and it would fall. A `parked` one has no mass on the GPU and nothing measures its load, so its grains can sleep. `demos/testzone/parking.ts` parks machines that nobody uses.
+- A `guided` one follows its goal instead of the forces. The goal moves evenly during a frame and the body catches up with it, so late or uneven frames do not make it jerk through the ground.
 - A part with `digs` stands on the firm ground and not on the loose layer, and feels only a share of what pushes it up. With all of it a blade skates over the ground, and with none a loader dives in nose first.
 - `take-reaction.wgsl` reads the momentum that grid nodes gave to each collider. The average over 50 ms goes back to the page as `load`. Grains near a measured collider stay awake, because sleeping ones push on nothing.
 - **Walls need two grid cells.** A node inside a solid is pushed out through the nearest face. In a thin wall that can be the wrong one, and then nothing holds the grains. The `bucket` shape knows its inside, so it gets by with one and a half.
@@ -134,6 +138,8 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
 - Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
 - The water feels a barge as a plain box, which digs its bow in at speed. `BOW_LIFT` in `demos/coast/barge.ts` stands for the sloping bow of a real one.
+- Ships are driven only by the propellers, rudders and keels of the water engine, see `demos/coast/machinery.ts`. No code sets their speed or turn. In a sea of 1.7 m, waves run at about 4 m/s, and a wide hull like the container ship cannot get past its own bow wave. More thrust does not change that.
+- All vessels together may have 32 propellers and fins. The test zone uses nearly all of them.
 - Loose colliders and bodies pass through each other. The excavator checks its own arm against the skip.
 - Moving an arm does not push the machine back, only what the arm touches does.
 - Heavy loads sink in too far, because the solver's ground is softer than real ground. `firmness` helps, but costs steps.
@@ -144,3 +150,15 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - The pattern stays in place under resting material and moves along with moving material. It blends between the two as material starts or stops.
 - The first visit to a page with water takes a while on Windows, because the shaders have to be compiled: 5 to 6 seconds for `demos/coast` on the laptop used for the table in the README. After that the browser remembers them. `gpu/pipeline.ts` compiles them side by side. Calling a long function in several places of a shader makes it much worse, because compilers paste it in every time.
 - `load` and positions of solids reach the page a few frames late. Springs that use them, like the moorings in `demos/coast/barge.ts`, have to get softer when frames take long.
+
+## The online lake
+
+Every browser simulates all of the water and soil. That is far too much to send, so only the vehicles are shared, in `demos/lake/online` and `demos/lake/crew.ts`:
+
+- Each vehicle has one owner: its driver, or whoever has been in the room longest if nobody drives it. The owner simulates it without any delay and sends where it is. For everyone else it is `guided`, or a solid without density if it is a boat, and it pushes their own soil and water.
+- `relay.ts` decides who has which seat and who owns what, and passes on only the poses of owners. It never simulates anything.
+- `track.ts` shows the others a moment in the past, as short as the connection allows. It fits a line through the poses around that moment, and glides over what it could not foresee.
+- Who comes in later asks for the ground. `terrain.ts` turns the grains of someone else into a map of about 5 kB, which does not depend on their detail setting.
+- After "Start again" the `era` goes up, so poses from before are dropped.
+
+So splashes and single grains differ between people. What is dug is dug by the same bucket at the same place for all of them, but the edges of a hole can differ by a few grains.

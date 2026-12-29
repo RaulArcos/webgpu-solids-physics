@@ -48,6 +48,9 @@ export const SimulationParams = defineStruct('SimulationParams', {
   previousOrigin: 'vec3u',
   /** Cells from the corner that the other engine counts from to that of the tank. */
   borrowedShift: 'vec3f',
+  /** Slots of colliders up to the last one in use: from 0, and from `FIRST_BORROWED`. */
+  ownColliders: 'u32',
+  borrowedColliders: 'u32',
 });
 
 /** A particle at full precision. `packed-particle.wgsl` has the small version. */
@@ -73,7 +76,50 @@ export const ParticleLayout = defineStruct('Particle', {
   affineZ: 'vec3f',
 });
 
-export const PACKED_PARTICLE_WORDS = 20;
+export interface ParticleFormat {
+  /** The buffer holds one row of every particle, then the next row of every particle, and so on. */
+  readonly rows: number;
+  readonly rowWords: number;
+  /** Words from the start of a particle, as if its rows followed each other. */
+  readonly offsets: {
+    readonly velocity: number;
+    readonly strain: number;
+    readonly wetness: number;
+    readonly density: number;
+  };
+}
+
+const FULL_PARTICLES: ParticleFormat = {
+  rows: 1,
+  rowWords: ParticleLayout.size / 4,
+  offsets: {
+    velocity: ParticleLayout.offsets.velocity / 4,
+    strain: ParticleLayout.offsets.strain / 4,
+    wetness: ParticleLayout.offsets.wetness / 4,
+    density: ParticleLayout.offsets.density / 4,
+  },
+};
+
+/** See packed-particle.wgsl. */
+const PACKED_PARTICLES: ParticleFormat = {
+  rows: 5,
+  rowWords: 4,
+  offsets: { velocity: 4, strain: 8, wetness: 15, density: 7 },
+};
+
+export const particleFormat = (packed: boolean): ParticleFormat =>
+  packed ? PACKED_PARTICLES : FULL_PARTICLES;
+
+/** Where a word of a particle is in a buffer with room for `capacity` of them. */
+export function particleWord(
+  { rowWords }: ParticleFormat,
+  capacity: number,
+  index: number,
+  word: number,
+): number {
+  const row = Math.floor(word / rowWords);
+  return (row * capacity + index) * rowWords + (word % rowWords);
+}
 
 export const MAX_MATERIALS = 8;
 
@@ -157,6 +203,10 @@ export const BodyLayout = defineStruct('Body', {
   inverseInertia: 'mat3x3f',
   push: 'vec3f',
   twist: 'vec3f',
+  /** 1 to follow the goal, which itself moves by `push` and turns by `twist` in each substep. */
+  guided: 'u32',
+  goal: 'vec3f',
+  goalRotation: 'vec4f',
   /** Waves that only what is drawn moves with: their height in cells and their slope along x and z. */
   lift: 'vec3f',
 });
@@ -190,7 +240,7 @@ fn particleKind(index: u32) -> u32 { return particles[index].kind; }
 export function particleWgsl(packed: boolean, writable = false): string {
   const [read, write = ''] = packedParticleWgsl.split('// WRITE\n');
   const access = packed
-    ? read! + (writable ? write : '')
+    ? `const PARTICLE_ROWS = ${PACKED_PARTICLES.rows}u;\n` + read! + (writable ? write : '')
     : fullParticleWgsl +
       loadFunction(ParticleLayout, 'particles') +
       (writable ? storeFunction(ParticleLayout, 'particles') : '');
@@ -198,15 +248,17 @@ export function particleWgsl(packed: boolean, writable = false): string {
 }
 
 /** Bytes per particle in GPU memory. */
-export const particleBytes = (packed: boolean): number =>
-  packed ? PACKED_PARTICLE_WORDS * 4 : ParticleLayout.size;
+export function particleBytes(packed: boolean): number {
+  const { rows, rowWords } = particleFormat(packed);
+  return rows * rowWords * 4;
+}
 
 const profileWgsl = BUCKET_PROFILE.map(([x, y]) => `vec2f(${x}, ${y})`).join(', ');
 
 export const colliderStructWgsl =
   ColliderLayout.wgsl +
   loadFunction(ColliderLayout, 'colliders') +
-  `const MAX_COLLIDERS = ${MAX_COLLIDERS};\n` +
+  `const MAX_COLLIDERS = ${MAX_COLLIDERS};\nconst FIRST_BORROWED = ${FIRST_BORROWED}u;\n` +
   `var<private> BUCKET_PROFILE: array<vec2f, 5> = array(${profileWgsl});\n`;
 export const storeColliderWgsl = storeFunction(ColliderLayout, 'colliders');
 /** The same struct next to that of the water engine, which has the name `Collider` there. */

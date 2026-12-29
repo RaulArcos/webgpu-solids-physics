@@ -63,6 +63,15 @@ const HYDRAULICS: Readonly<Record<JointName, Hydraulics>> = {
 };
 const JOINTS = ['swing', 'boom', 'stick', 'bucket'] as const;
 
+/** Metres in one frame. More than that is another journey, not driving. */
+const LONGEST_STEP = 1;
+
+/** m/s of a belt or wheel that has run so many metres in all. */
+export function beltSpeed(before: number, after: number, elapsed: number): number {
+  const way = after - before;
+  return Math.abs(way) > LONGEST_STEP ? 0 : way / elapsed;
+}
+
 export const PARKED: Joints = { swing: 0, boom: 0.62, stick: -1.75, bucket: -1.3 };
 
 /** m/s of the tracks, driving straight and while turning on the spot. */
@@ -77,6 +86,8 @@ const DRIVE_RESPONSE = 0.3;
 /** Rough thickness of the bucket, to keep it out of other steel. */
 const SHELL = 0.19;
 const STEEL_FRICTION = 0.4;
+/** See `Collider.digs`. The teeth of a real bucket are much thinner than a grid cell. */
+const BUCKET_DIGS = 0.4;
 const TRACK_FRICTION = 0.95;
 
 /** How hard obstacles push back when the tracks run into them, in N/m and N. */
@@ -179,6 +190,7 @@ export class Excavator {
         size: BUCKET_SIZE,
         density: 480,
         friction: STEEL_FRICTION,
+        digs: BUCKET_DIGS,
       },
     };
     this.#arm = [
@@ -260,6 +272,27 @@ export class Excavator {
         this.#rates[joint] = 0;
       }
     }
+    this.#placeParts();
+  }
+
+  /** What someone else needs to know to show it the same way, besides where it is. */
+  get motion(): readonly number[] {
+    return [...JOINTS.map((joint) => this.joints[joint]), ...this.travelled];
+  }
+
+  /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
+  follow(motion: readonly number[], elapsed: number): void {
+    if (elapsed <= 0) return;
+    JOINTS.forEach((joint, i) => {
+      const { min, max } = HYDRAULICS[joint];
+      this.joints[joint] = Math.min(Math.max(motion[i]!, min), max);
+      this.#rates[joint] = 0;
+    });
+    this.#tracks.forEach((track, i) => {
+      const travelled = motion[JOINTS.length + i]!;
+      track.belt = this.#belts[i] = beltSpeed(this.travelled[i]!, travelled, elapsed);
+      this.travelled[i] = travelled;
+    });
     this.#placeParts();
   }
 

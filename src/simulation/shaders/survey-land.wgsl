@@ -73,7 +73,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let soil = look & 15u;
   let layers = min(u32(max(bed, 0.0) / BED_STEP), 0xffffu);
-  let isSea = height < area.seaLevel - 1.0 && !isDry;
+  let isSea = height < area.seaLevel && !isDry;
   let index = landIndex(column);
   // Never below its bed, however that was rounded.
   land[index].height = max(height, f32(layers) * BED_STEP);

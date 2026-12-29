@@ -102,6 +102,15 @@ export interface SolidsLayerOptions extends PileOptions {
   erosionSpeed?: number;
 }
 
+/** Every grain at one moment. */
+export interface Grains {
+  /** x, y and z of one after the other, in metres. */
+  readonly positions: Float32Array;
+  /** For each of them, an index into `names`. */
+  readonly materials: Uint8Array;
+  readonly names: readonly string[];
+}
+
 /** Creates material for the `extensions` option of `createWater`. */
 export function createSolidsLayer(options: SolidsLayerOptions = {}): SolidsLayer {
   return new SolidsLayer(options);
@@ -152,6 +161,19 @@ export class SolidsLayer {
    */
   loadOn(collider: BorrowedCollider): Load | undefined {
     return this.#running?.simulation.colliders.bodies.loadOn(collider);
+  }
+
+  /**
+   * Reads all grains back from the GPU, for example to save what was dug. That takes a few frames, so
+   * it is not for every frame. Not for a `terrain`, which is a surface where nothing happens.
+   */
+  async readGrains(): Promise<Grains> {
+    if (!this.#running) throw new SolidsError('invalid-option', 'The water has not started');
+    if (this.#options.terrain) {
+      throw new SolidsError('invalid-option', 'readGrains does not work with terrain');
+    }
+    const { pile, simulation } = this.#running;
+    return { ...(await simulation.readGrains()), names: pile.materialNames };
   }
 
   /** Changes only the given options. */

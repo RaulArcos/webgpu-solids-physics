@@ -111,7 +111,10 @@ fn fragmentMain(in: LandVertex) -> LandOutput {
   // The bedrock goes on below the sides of a hole.
   let isCovered = !isLoose || (own & CHANGED) == 0u || diveAt(place) < 1.0;
   let isShown = select(isCovered, isLoose, in.isBed == 1u);
-  if (any(place < vec2f(0.0)) || any(place >= size) || !isShown) {
+  // Under the sea, the ground goes on beyond the world as it is at the border.
+  let isOutside = any(place < vec2f(0.0)) || any(place >= size);
+  let isSunken = land[indexAt(place)].height < area.seaLevel;
+  if ((isOutside && !isSunken) || !isShown) {
     discard;
   }
   let isBed = in.isBed == 1u;

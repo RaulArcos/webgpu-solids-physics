@@ -14,6 +14,10 @@ const TEXTS = {
     amount: 'Particles',
     full: 'All',
     half: 'Half',
+    area: 'Detailed area',
+    small: 'Small',
+    large: 'Large',
+    huge: 'Extra large',
     edge: 'Edge of the area',
     smooth: 'Smooth',
     steps: 'In steps',
@@ -28,6 +32,7 @@ const TEXTS = {
     drive: 'Drive',
     onLand: 'On land',
     atSea: 'At sea',
+    afloat: 'On the water',
     bulldozer: 'Bulldozer',
     loader: 'Wheel loader',
     roller: 'Road roller',
@@ -37,6 +42,7 @@ const TEXTS = {
     workboat: 'Workboat',
     freighter: 'Freighter',
     container: 'Container ship',
+    frigate: 'F110 frigate',
     bladeUp: 'Blade up',
     bladeDown: 'Blade down',
     armsUp: 'Arms up',
@@ -71,6 +77,18 @@ const TEXTS = {
     quay: 'Quay',
     overview: 'Whole zone',
     home: '← Raúl Arcos',
+    spectator: 'Just watch',
+    follow: 'Follow',
+    taken: 'taken',
+    resetAll: 'Start again for everyone',
+    invite: 'Copy link',
+    copied: 'Link copied',
+    notCopied: 'Copy it from the address bar',
+    connecting: 'Connecting…',
+    alone: 'Nobody else here yet',
+    people: 'people here',
+    lost: 'No connection. Playing alone',
+    fullRoom: 'This room is full. Playing alone',
     unsupported: 'This needs WebGPU. Try a recent version of Chrome, Edge or Safari.',
     failed: 'The simulation could not start:',
     hint: 'Dig wherever you like, even a canal from the sea. Drag to look around, scroll to zoom.',
@@ -85,6 +103,10 @@ const TEXTS = {
     amount: 'Partículas',
     full: 'Todas',
     half: 'La mitad',
+    area: 'Zona detallada',
+    small: 'Pequeña',
+    large: 'Grande',
+    huge: 'Muy grande',
     edge: 'Borde de la zona',
     smooth: 'Suave',
     steps: 'A saltos',
@@ -99,6 +121,7 @@ const TEXTS = {
     drive: 'Conducir',
     onLand: 'En tierra',
     atSea: 'En el mar',
+    afloat: 'En el agua',
     bulldozer: 'Bulldozer',
     loader: 'Pala cargadora',
     roller: 'Apisonadora',
@@ -108,6 +131,7 @@ const TEXTS = {
     workboat: 'Barco de trabajo',
     freighter: 'Carguero',
     container: 'Portacontenedores',
+    frigate: 'Fragata F110',
     bladeUp: 'Subir hoja',
     bladeDown: 'Bajar hoja',
     armsUp: 'Subir brazos',
@@ -142,11 +166,32 @@ const TEXTS = {
     quay: 'Muelle',
     overview: 'Toda la zona',
     home: '← Raúl Arcos',
+    spectator: 'Solo mirar',
+    follow: 'Seguir a',
+    taken: 'ocupado',
+    resetAll: 'Empezar de nuevo para todos',
+    invite: 'Copiar enlace',
+    copied: 'Enlace copiado',
+    notCopied: 'Cópialo de la barra de direcciones',
+    connecting: 'Conectando…',
+    alone: 'Todavía no hay nadie más',
+    people: 'personas aquí',
+    lost: 'Sin conexión. Juegas solo',
+    fullRoom: 'La sala está llena. Juegas solo',
     unsupported: 'Esto necesita WebGPU. Prueba con una versión reciente de Chrome, Edge o Safari.',
     failed: 'La simulación no pudo arrancar:',
     hint: 'Excava donde quieras, hasta un canal desde el mar. Arrastra para mirar y usa la rueda para acercarte.',
   },
 } as const;
+
+type Texts = Readonly<Record<keyof (typeof TEXTS)['en'], string>>;
+const texts: Record<Language, Texts> = { ...TEXTS };
+
+/** For another page with the same controls. */
+export function changeTexts(changes: Readonly<Record<Language, Partial<Texts>>>): void {
+  texts.en = { ...texts.en, ...changes.en };
+  texts.es = { ...texts.es, ...changes.es };
+}
 
 function stored(): Language {
   try {
@@ -158,18 +203,18 @@ function stored(): Language {
 
 export let language: Language = stored();
 
-export const text = (name: keyof (typeof TEXTS)['en']): string => TEXTS[language][name];
+export const text = (name: keyof Texts): string => texts[language][name];
 
 /** Fills in every `[data-text]` of the page. */
 export function showTexts(): void {
-  const texts: Readonly<Record<string, string>> = TEXTS[language];
+  const current: Readonly<Record<string, string>> = texts[language];
   document.documentElement.lang = language;
-  document.title = TEXTS[language].title;
+  document.title = text('title');
   for (const element of document.querySelectorAll<HTMLElement>('[data-text]')) {
-    element.textContent = texts[element.dataset.text!] ?? '';
+    element.textContent = current[element.dataset.text!] ?? '';
   }
   for (const group of document.querySelectorAll<HTMLOptGroupElement>('[data-label]')) {
-    group.label = texts[group.dataset.label!] ?? '';
+    group.label = current[group.dataset.label!] ?? '';
   }
 }
 

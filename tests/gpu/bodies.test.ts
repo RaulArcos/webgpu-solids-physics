@@ -2,8 +2,17 @@ import { describe, expect, it } from 'vitest';
 import type { Body } from '../../src/simulation/body';
 import type { BoxCollider, Collider, TrackCollider } from '../../src/simulation/collider';
 import type { GranularSimulation } from '../../src/simulation/granular-simulation';
-import { ColliderLayout } from '../../src/simulation/layouts';
-import { createSimulation, device, readBuffer, restart, run, syncColliders } from './harness';
+import { BodyLayout, ColliderLayout } from '../../src/simulation/layouts';
+import {
+  createSimulation,
+  device,
+  readBlockStates,
+  readBuffer,
+  readParticles,
+  restart,
+  run,
+  syncColliders,
+} from './harness';
 
 const FRAME = 1 / 60;
 const GRAVITY = 9.81;
@@ -58,10 +67,65 @@ async function play(
   await syncColliders(simulation);
 }
 
+/** Of the first body. What is read back from guided ones is not passed on. */
+async function poseOnGpu(simulation: GranularSimulation): Promise<Body['position']> {
+  const { bodyBuffer } = simulation.colliders.bodies;
+  const data = await readBuffer(simulation.device, bodyBuffer, BodyLayout.size);
+  const { cellSize, tankOrigin } = simulation.config;
+  const at = (axis: 0 | 1 | 2) => data[axis]! * cellSize + tankOrigin[axis];
+  return [at(0), at(1), at(2)];
+}
+
 const lift = (colliders: readonly Collider[]) =>
   colliders.reduce((sum, { load }) => sum + (load?.force[1] ?? 0), 0);
 
 describe.skipIf(!device)('bodies', () => {
+  it('lets the ground rest while parked, and moves on afterwards', async () => {
+    const simulation = createYard();
+    const { body, tracks, colliders } = createCarrier([0, 1.25, 0]);
+    await play(simulation, colliders, 1);
+    body.parked = true;
+    await play(simulation, colliders, 0.2);
+    const parkedAt = body.position;
+    await play(simulation, colliders, 1.5);
+    const awake = (await readBlockStates(simulation))[2];
+    const stayedAt = body.position;
+    body.parked = false;
+    for (const track of tracks) track.belt = 1;
+    await play(simulation, colliders, 1.5);
+    simulation.destroy();
+    expect(awake).toBe(0);
+    expect(stayedAt).toEqual(parkedAt);
+    expect(body.position[0] - stayedAt[0]).toBeGreaterThan(0.7);
+    expect(Math.abs(body.position[1] - stayedAt[1])).toBeLessThan(0.15);
+  });
+
+  it('go exactly where they are guided, push the ground aside, and are free again after that', async () => {
+    const simulation = createYard();
+    const { body, colliders } = createCarrier([-2.5, 1.25, 0]);
+    await play(simulation, colliders, 1);
+    const free = body.position;
+    body.guided = true;
+    // Too low, so that it plows.
+    const at = (time: number): Body['position'] => [-2.5 + 2 * time, 0.95, 0];
+    const last = { time: 0 };
+    await play(simulation, colliders, 1.5, (time) => {
+      last.time = time;
+      body.position = at(time);
+    });
+    const [x, y] = await poseOnGpu(simulation);
+    const { positions } = await readParticles(simulation);
+    const inTrack = positions.filter(([x, , z]) => Math.abs(x + 2) < 0.4 && Math.abs(z - 1) < 0.2);
+    body.guided = false;
+    await play(simulation, colliders, 1);
+    simulation.destroy();
+    expect(Math.abs(x - at(last.time)[0])).toBeLessThan(0.08);
+    expect(Math.abs(y - 0.95)).toBeLessThan(0.01);
+    expect(Math.max(...inTrack.map(([, height]) => height))).toBeLessThan(1.1);
+    expect(body.position).not.toEqual(free);
+    expect(Math.abs(body.position[0] - x)).toBeLessThan(0.3);
+  });
+
   it.each([
     ['grains', true],
     ['solid ground', false],

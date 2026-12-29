@@ -23,8 +23,13 @@ export class MeshBuilder {
 
   /** A flat polygon without dents. Its corners go counterclockwise, seen from the front. */
   face(corners: readonly Vec3[], finish: Finish, normals?: readonly Vec3[]): this {
-    const [a, b, c] = corners as [Vec3, Vec3, Vec3];
-    const flat = normalize(cross(subtract(b, a), subtract(c, a)));
+    // All of the triangles together, because some may have collapsed into a line.
+    const total: [number, number, number] = [0, 0, 0];
+    for (let i = 1; i + 1 < corners.length; i++) {
+      const [a, b, c] = [corners[0]!, corners[i]!, corners[i + 1]!];
+      cross(subtract(b, a), subtract(c, a)).forEach((value, axis) => (total[axis]! += value));
+    }
+    const flat = normalize(total);
     for (let i = 1; i + 1 < corners.length; i++) {
       for (const j of [0, i, i + 1]) {
         this.#positions.push(...corners[j]!);

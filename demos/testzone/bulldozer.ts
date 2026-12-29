@@ -18,8 +18,8 @@ const REACH = 2.75;
 const WING_ANGLE = 0.45;
 /** Radians that the cutting edge is ahead of the top. */
 const RAKE = 0.3;
-/** Metres from the cutting edge to the bottom of the tracks, and per second. */
-const LOWEST = -0.08;
+/** Metres from the bottom of the tracks to the cutting edge, and per second. The tracks sink in first. */
+const LOWEST = 0.18;
 const HIGHEST = 1;
 const PARKED = 0.35;
 const LIFT_SPEED = 0.5;
@@ -52,7 +52,8 @@ export class Bulldozer extends Rover {
       turnRate: 0.6,
       offset: TRACK.offset,
       halfLength: TRACK.length / 2 - 0.45,
-      pull: [40_000, 170_000],
+      // Less than the tracks can hold, or it would dig itself in.
+      pull: [30_000, 110_000],
     });
     const { body } = this;
     const track = (side: number) =>
@@ -103,6 +104,15 @@ export class Bulldozer extends Rover {
 
   protected work({ lift }: Pedals, step: number): void {
     this.lift = Math.min(Math.max(this.lift + lift * LIFT_SPEED * step, LOWEST), HIGHEST);
+    this.#pose();
+  }
+
+  protected get tool(): readonly number[] {
+    return [this.lift];
+  }
+
+  protected moveTool([lift = PARKED]: readonly number[]): void {
+    this.lift = Math.min(Math.max(lift, LOWEST), HIGHEST);
     this.#pose();
   }
 

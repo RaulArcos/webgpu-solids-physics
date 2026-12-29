@@ -1,32 +1,40 @@
-import { combineRotations, rotateVector, type Vec3 } from 'webgpu-solids-physics';
+import type { Vec3 } from 'webgpu-solids-physics';
 import { createSolidsLayer, type Hold, type SolidsLayer } from 'webgpu-solids-physics/water';
-import {
-  createWater,
-  WaterError,
-  type BoxCollider,
-  type BucketCollider,
-  type Swell,
-  type TankSize,
-  type Water,
-} from 'webgpu-water-physics';
-import { Barge, DENSITY as BARGE_DENSITY } from '../coast/barge';
+import { createWater, type Swell, type TankSize, type Water } from 'webgpu-water-physics';
+import { Barge } from '../coast/barge';
 import { CELL_SIZE, guessDetail, type Detail } from '../coast/detail';
 import { HULL } from '../coast/landscape';
-import { Excavator, LEVERS_AT_REST } from '../excavator/excavator';
-import { BUCKET_SIZE, TRACK } from '../excavator/geometry';
+import { Excavator } from '../excavator/excavator';
+import { BUCKET_SIZE } from '../excavator/geometry';
 import { ExcavatorLooks } from '../excavator/looks';
 import { Operator } from '../excavator/operator';
 import { isPhone } from '../shared/device-speed';
-import { clamp01, type Place } from '../island/shapes';
+import type { Place } from '../island/shapes';
 import { Truck } from '../island/truck';
 import { keepApart, type Bulky } from './apart';
 import { Bulldozer } from './bulldozer';
+import { ChaseCamera } from './chase-camera';
 import controls from './controls.html?raw';
+import { bulkOfBarge, bulkOfShip, isOnLand, LandFleet, type LandMachine } from './fleet';
+import { Hulks } from './hulks';
+import levers from './levers.html?raw';
 import { Loader, SCOOP } from './loader';
+import {
+  connectCamera,
+  connectLanguageButton,
+  createStarter,
+  find,
+  gauge,
+  isPressed,
+  kilometresPerHour,
+  showControlsOf,
+  showError,
+  tonnes,
+} from './page';
+import { Parking } from './parking';
 import { Roller } from './roller';
-import { HANDS_OFF, type Rover } from './rover';
 import { Ship, SHIPS, type ShipName } from './ships';
-import { language, showTexts, switchLanguage, text } from './texts';
+import { language, showTexts } from './texts';
 import {
   BERTH,
   BESIDE,
@@ -42,13 +50,21 @@ import {
   type PlaceName,
 } from './zone';
 
-/** The part around a machine in which the water is made of particles. */
+/** Width and depth in metres of the part around a machine in which the water is made of particles. */
 const WINDOWS: Readonly<Record<Detail, { readonly width: number; readonly depth: number }>> = {
   low: { width: 32, depth: 24 },
   medium: { width: 38, depth: 28 },
   high: { width: 48, depth: 36 },
   ultra: { width: 48, depth: 36 },
 };
+/** The same with enough room for the frigate and its bow wave, whichever way it points. */
+const LARGE_WINDOWS = {
+  large: { width: 48, depth: 48, edge: 4.4 },
+  huge: { width: 64, depth: 64, edge: 4.4 },
+} as const;
+type Area = 'small' | keyof typeof LARGE_WINDOWS;
+/** The solver cannot handle many more. Above this, the cells get larger. */
+const MOST_PARTICLES = 4e6;
 /** With half of the particles: slightly less area, and slightly larger cells. */
 const HALF = { area: 0.88, cell: 1.17 } as const;
 
@@ -56,6 +72,8 @@ const HALF = { area: 0.88, cell: 1.17 } as const;
 interface Setup {
   readonly detail: Detail;
   readonly isHalf: boolean;
+  /** The small one is only around the middle of the largest ship, the others around all of it. */
+  readonly area: Area;
   /** Whether the edges of what is simulated are drawn as if they moved evenly. */
   readonly isSmooth: boolean;
 }
@@ -69,14 +87,6 @@ const DEEPEST_WATER = 2.6;
 /** Metres to where the sea fades into the sky. */
 const HORIZON = 1600;
 const HAZE = 1300;
-/** Seconds the camera and the simulated part of the world trail behind. */
-const CAMERA_LAG = 0.35;
-/** Seconds it takes the camera to get behind a truck or a boat, and degrees that it stays beside it. */
-const CHASE_LAG = 0.9;
-const CHASE_ANGLE = 16;
-/** Milliseconds without chasing after the camera was turned by hand. */
-const DRAG_PAUSE = 4000;
-const ZOOM_RANGE = [0.12, 9] as const;
 const OVERVIEW = { azimuth: 14, elevation: 30, zoom: 0.24 } as const;
 const OVERVIEW_TARGET: Vec3 = [0, 0, 40];
 const CLOSE_UP: Readonly<Record<Machine, number>> = {
@@ -90,6 +100,7 @@ const CLOSE_UP: Readonly<Record<Machine, number>> = {
   workboat: 1.9,
   freighter: 1.25,
   container: 0.8,
+  frigate: 0.7,
   hopper: 0.95,
 };
 /** Waves from the open sea with the slider all the way up. */
@@ -113,20 +124,13 @@ const [START, TRUCK_START] = PLACES.quay;
 /** Next to each other on the quay. */
 const LINE_UP = { loader: [31, -34], bulldozer: [40, -34], roller: [49, -34] } as const;
 
-const LAND_MACHINES = ['excavator', 'truck', 'bulldozer', 'loader', 'roller'] as const;
-type LandMachine = (typeof LAND_MACHINES)[number];
 type SeaMachine = 'barge' | ShipName;
 type Machine = LandMachine | SeaMachine;
-const isOnLand = (name: Machine): name is LandMachine =>
-  (LAND_MACHINES as readonly string[]).includes(name);
-
-document.body.insertAdjacentHTML('beforeend', controls);
-const find = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
-const gauge = (name: string) => find(`[data-gauge="${name}"]`);
+document.body.insertAdjacentHTML('beforeend', controls.replace('<!-- levers -->', levers));
 const canvas = find<HTMLCanvasElement>('canvas');
-const loading = find('.loading');
 const detailSelect = find<HTMLSelectElement>('[data-setting="detail"]');
 const amountSelect = find<HTMLSelectElement>('[data-setting="amount"]');
+const areaSelect = find<HTMLSelectElement>('[data-setting="area"]');
 const edgeSelect = find<HTMLSelectElement>('[data-setting="edge"]');
 const waveSlider = find<HTMLInputElement>('[data-setting="waves"]');
 const machineSelect = find<HTMLSelectElement>('[data-setting="machine"]');
@@ -140,89 +144,33 @@ let zone: Zone | null = null;
 /** Nobody at the helm. */
 const ADRIFT = { throttle: 0, rudder: 0 } as const;
 
-const isPressed = (button: HTMLElement) => button.ariaPressed === 'true';
-
 function setOverview(on: boolean): void {
   overviewButton.ariaPressed = String(on);
-  if (zone) zone.goal = on ? { ...OVERVIEW } : { zoom: CLOSE_UP[machine], elevation: 20 };
+  if (zone) zone.camera.goal = on ? { ...OVERVIEW } : { zoom: CLOSE_UP[machine], elevation: 20 };
 }
 
 function setMachine(next: Machine): void {
   machine = next;
   machineSelect.value = next;
-  const kinds = isOnLand(next) ? [next, 'land'] : [next, 'sea'];
-  for (const part of document.querySelectorAll<HTMLElement>('[data-for]')) {
-    part.hidden = !part.dataset.for!.split(' ').some((kind) => kinds.includes(kind));
-  }
-}
-
-/** What the water feels of the machines. The soil feels the real ones. */
-interface Hulks {
-  readonly excavator: BoxCollider;
-  readonly scoop: BucketCollider;
-  readonly truck: BoxCollider;
-}
-
-/** The body of a machine, for the water: what it moves with, its middle and its size. */
-interface Hulk {
-  readonly rover: Rover;
-  readonly middle: Vec3;
-  readonly collider: BoxCollider;
+  showControlsOf(next, isOnLand(next) ? 'land' : 'sea');
 }
 
 interface Fleet {
-  readonly excavator: Excavator;
-  readonly truck: Truck;
-  readonly bulldozer: Bulldozer;
-  readonly loader: Loader;
-  readonly roller: Roller;
+  readonly land: LandFleet;
   readonly barge: Barge;
   readonly ships: Readonly<Record<ShipName, Ship>>;
-}
-
-/** Everything that would drive or float through something else. */
-function bulkOf(fleet: Fleet): readonly Bulky[] {
-  const { excavator, truck, bulldozer, loader, roller, barge, ships } = fleet;
-  const [length, height, width] = HULL;
-  return [
-    { pose: excavator.body, halfLength: 2, halfWidth: 1.6, mass: 14_000 },
-    { pose: truck.body, halfLength: 3.1, halfWidth: 1.3, mass: 9_000 },
-    { pose: bulldozer.body, halfLength: 2.1, halfWidth: 1.5, mass: 12_000 },
-    { pose: loader.body, halfLength: 2.3, halfWidth: 1.35, mass: 11_000 },
-    { pose: roller.body, halfLength: 2.3, halfWidth: 1.15, mass: 12_000 },
-    {
-      pose: barge.collider,
-      halfLength: length / 2,
-      halfWidth: width / 2,
-      mass: BARGE_DENSITY * length * height * width,
-    },
-    ...Object.values(ships).map((ship) => ({
-      pose: ship.collider,
-      halfLength: ship.max[0],
-      halfWidth: ship.max[2],
-      mass: ship.mass,
-    })),
-  ];
 }
 
 class Zone {
   readonly water: Water;
   readonly layer: SolidsLayer;
-  readonly excavator: Excavator;
-  readonly truck: Truck;
-  readonly bulldozer: Bulldozer;
-  readonly loader: Loader;
-  readonly roller: Roller;
+  readonly land: LandFleet;
   readonly barge: Barge;
   readonly ships: Readonly<Record<ShipName, Ship>>;
-  /** Where the camera is going. Dragging or scrolling cancels it. */
-  goal: { azimuth?: number; elevation?: number; zoom?: number } | null = null;
-  /** When the camera was last turned by hand. */
-  lastDrag = -Infinity;
-  readonly #looks: ExcavatorLooks;
+  readonly camera: ChaseCamera;
   readonly #hulks: Hulks;
+  readonly #parking: Parking;
   #settling = SETTLING_SECONDS;
-  readonly #roverHulks: readonly Hulk[];
   readonly #bulky: readonly Bulky[];
   readonly #window: { readonly width: number; readonly depth: number };
   #fps = 60;
@@ -230,13 +178,11 @@ class Zone {
   #nextGauge = 0;
   #waves = -1;
 
-  static async create({ detail, isHalf, isSmooth }: Setup): Promise<Zone> {
+  static async create({ detail, isHalf, area, isSmooth }: Setup): Promise<Zone> {
     const barge = new Barge({
       berth: BERTH,
       seaLevel: SEA_LEVEL,
       ground: surface,
-      thrust: 34_000,
-      topSpeed: 3.2,
     });
     const ships = Object.fromEntries(
       Object.entries(SHIPS).map(([name, type]) => [name, new Ship(type)]),
@@ -245,28 +191,20 @@ class Zone {
     const bulldozer = new Bulldozer(onSurface(LINE_UP.bulldozer));
     const loader = new Loader(onSurface(LINE_UP.loader));
     const roller = new Roller(onSurface(LINE_UP.roller));
-    const rovers = [bulldozer, loader, roller];
     const excavator = new Excavator(onSurface(START), [barge, ships.hopper, truck], 2.4);
     const looks = new ExcavatorLooks(excavator);
-    const unseen = { visible: false, waterOnly: true, position: [0, -9, 0] as Vec3 } as const;
-    const hulks: Hulks = {
-      excavator: { ...unseen, shape: 'box', size: [TRACK.length, 0.9, 3.2] },
-      scoop: { ...unseen, shape: 'bucket', size: BUCKET_SIZE },
-      truck: { ...unseen, shape: 'box', size: [6, 1.4, 2.5] },
-    };
-    const hulk = (rover: Rover, height: number, size: Vec3): Hulk => ({
-      rover,
-      middle: [0, height, 0],
-      collider: { ...unseen, shape: 'box', size },
-    });
-    const roverHulks = [
-      hulk(bulldozer, 0.6, [3.6, 1.2, 2.9]),
-      hulk(loader, 0.8, [4.4, 1.3, 2.6]),
-      hulk(roller, 0.8, [4.4, 1.4, 2.1]),
-    ];
+    const land = new LandFleet({ excavator, looks, truck, bulldozer, loader, roller });
+    const hulks = new Hulks(land);
     const share = isHalf ? HALF.area : 1;
-    const window = { width: WINDOWS[detail].width * share, depth: WINDOWS[detail].depth * share };
-    const cellSize = CELL_SIZE[detail] * (isHalf ? HALF.cell : 1);
+    const small = { width: WINDOWS[detail].width * share, depth: WINDOWS[detail].depth * share };
+    const window = area === 'small' ? small : LARGE_WINDOWS[area];
+    // The camera measures distances in windows, but should not move back for a larger one.
+    const view = Math.hypot(window.width, window.depth) / Math.hypot(small.width, small.depth);
+    const volume = window.width * window.depth * SEA_LEVEL;
+    const cellSize = Math.max(
+      CELL_SIZE[detail] * (isHalf ? HALF.cell : 1),
+      Math.cbrt((volume * PARTICLES_PER_CELL) / MOST_PARTICLES),
+    );
     // What is in the bucket, on the truck and in the boat is no part of the ground.
     const holds: Hold[] = [
       holdOf(
@@ -307,13 +245,9 @@ class Zone {
         sleepSpeed: 0.06,
         halfSurface: detail !== 'ultra',
       },
-      colliders: [excavator, truck, ...rovers].flatMap((one) => [...one.colliders]),
-      models: [
-        ...[looks, truck, ...rovers].flatMap((one) => [...one.models]),
-        ...[barge, ...Object.values(ships)].map((ship) => ship.model),
-      ],
+      colliders: land.colliders,
+      models: [...land.models, ...[barge, ...Object.values(ships)].map((ship) => ship.model)],
     });
-    const volume = window.width * window.depth * SEA_LEVEL;
     const water = await createWater(canvas, {
       tank: TANK,
       endless: true,
@@ -323,7 +257,7 @@ class Zone {
       fill: SEA_LEVEL / TANK.height,
       particles: (volume * PARTICLES_PER_CELL) / cellSize ** 3,
       interaction: { stir: false },
-      camera: OVERVIEW,
+      camera: { ...OVERVIEW, zoom: OVERVIEW.zoom * view },
       appearance: {
         waterColor: '#3f9fb5',
         clarity: 4.5,
@@ -346,52 +280,46 @@ class Zone {
       colliders: [
         barge.collider,
         ...Object.values(ships).map((ship) => ship.collider),
-        hulks.excavator,
-        hulks.scoop,
-        hulks.truck,
-        ...roverHulks.map(({ collider }) => collider),
+        ...hulks.colliders,
       ],
       extensions: [layer],
       pixelRatio: isPhone ? 1.25 : Math.min(Math.max(devicePixelRatio, 1.5), 2),
       realTimeFps: 28,
       onError: showError,
     });
-    const fleet = { excavator, truck, bulldozer, loader, roller, barge, ships };
-    return new Zone(water, layer, fleet, looks, hulks, roverHulks, window);
+    return new Zone(water, layer, { land, barge, ships }, hulks, window, view);
   }
 
   private constructor(
     water: Water,
     layer: SolidsLayer,
     fleet: Fleet,
-    looks: ExcavatorLooks,
     hulks: Hulks,
-    roverHulks: readonly Hulk[],
     window: { readonly width: number; readonly depth: number },
+    view: number,
   ) {
     this.water = water;
     this.layer = layer;
-    this.excavator = fleet.excavator;
-    this.truck = fleet.truck;
-    this.bulldozer = fleet.bulldozer;
-    this.loader = fleet.loader;
-    this.roller = fleet.roller;
+    this.land = fleet.land;
     this.barge = fleet.barge;
     this.ships = fleet.ships;
-    this.#looks = looks;
     this.#hulks = hulks;
-    this.#roverHulks = roverHulks;
-    this.#bulky = bulkOf(fleet);
+    this.#parking = new Parking(fleet.land);
+    this.#bulky = [
+      ...fleet.land.bulky,
+      bulkOfBarge(fleet.barge),
+      ...Object.values(fleet.ships).map(bulkOfShip),
+    ];
     this.#window = window;
+    this.camera = new ChaseCamera(water.camera, view);
     water.camera.target = OVERVIEW_TARGET;
     water.onFrame((elapsed) => this.#update(elapsed));
   }
 
   reset(): void {
     this.#settling = SETTLING_SECONDS;
-    this.excavator.reset();
-    this.truck.reset();
-    for (const rover of this.#rovers) rover.reset();
+    this.land.reset();
+    this.#parking.reset();
     this.water.reset();
     this.barge.reset();
     for (const ship of Object.values(this.ships)) ship.reset();
@@ -411,16 +339,18 @@ class Zone {
       const [c, s] = [Math.cos(heading), Math.sin(heading)];
       spot = [excavator[0] + ahead * c + right * s, excavator[1] - ahead * s + right * c];
     }
-    this[machine].place(onSurface(spot), heading);
-  }
-
-  get #rovers(): readonly Rover[] {
-    return [this.bulldozer, this.loader, this.roller];
+    this.#parking.reset();
+    this.land[machine].place(onSurface(spot), heading);
   }
 
   get #active(): Vec3 {
-    if (isOnLand(machine)) return this[machine].body.position;
+    if (isOnLand(machine)) return this.land[machine].body.position;
     return machine === 'barge' ? this.barge.collider.position : this.ships[machine].position;
+  }
+
+  /** m/s of the machine in use. */
+  get #speed(): number {
+    return isOnLand(machine) ? this.land.speedOf(machine) : this.#vessel(machine).speed;
   }
 
   #vessel(name: SeaMachine): Barge | Ship {
@@ -432,18 +362,10 @@ class Zone {
     if (isPressed(overviewButton) && Object.values(levers).some((pull) => pull !== 0)) {
       setOverview(false);
     }
-    const { drive, steer, boom, bucket } = levers;
-    this.excavator.update(machine === 'excavator' ? levers : LEVERS_AT_REST, elapsed);
-    this.#looks.update();
-    this.truck.update(
-      machine === 'truck' ? { drive, steer, tip: boom } : { drive: 0, steer: 0, tip: 0 },
-      elapsed,
-    );
-    const pedals = { drive, steer, lift: boom, tilt: bucket };
-    for (const rover of this.#rovers) {
-      const isDriven = isOnLand(machine) && rover === this[machine];
-      rover.update(isDriven ? pedals : HANDS_OFF, elapsed);
-    }
+    const { drive, steer } = levers;
+    const driven = isOnLand(machine) ? machine : null;
+    this.land.update(driven, levers, elapsed);
+    this.#parking.update(driven ? [this.land[driven].body] : [], elapsed);
     this.#moveWindow(elapsed);
     const sailing = isOnLand(machine) ? null : this.#vessel(machine);
     for (const vessel of [this.barge, ...Object.values(this.ships)]) {
@@ -451,9 +373,8 @@ class Zone {
       const load = this.layer.loadOn(vessel.collider);
       vessel.update(helm, -(load?.force[1] ?? 0), elapsed);
     }
-    for (const { pose } of this.#bulky.slice(0, LAND_MACHINES.length)) pose.torque = [0, 0, 0];
     keepApart(this.#bulky);
-    this.#shadowMachines();
+    this.#hulks.update();
     this.#makeWaves();
     this.#moveCamera(elapsed);
     this.#showGauges(elapsed);
@@ -495,27 +416,6 @@ class Zone {
     }
   }
 
-  #shadowMachines(): void {
-    const { body, colliders } = this.excavator;
-    const hulks = this.#hulks;
-    const turn = body.rotation ?? ([0, 0, 0, 1] as const);
-    const place = ({ position, rotation = [0, 0, 0, 1] }: typeof body, point: Vec3): Vec3 => {
-      const [x, y, z] = rotateVector(rotation, point);
-      return [position[0] + x, position[1] + y, position[2] + z];
-    };
-    hulks.excavator.position = place(body, [0, 0.45, 0]);
-    hulks.excavator.rotation = turn;
-    const bucket = colliders.find(({ shape }) => shape === 'bucket')!;
-    hulks.scoop.position = place(body, bucket.position);
-    hulks.scoop.rotation = combineRotations(turn, bucket.rotation ?? [0, 0, 0, 1]);
-    hulks.truck.position = place(this.truck.body, [0, 0.9, 0]);
-    hulks.truck.rotation = this.truck.body.rotation;
-    for (const { rover, middle, collider } of this.#roverHulks) {
-      collider.position = place(rover.body, middle);
-      collider.rotation = rover.body.rotation;
-    }
-  }
-
   #makeWaves(): void {
     const strength = waveSlider.valueAsNumber;
     if (strength === this.#waves) return;
@@ -524,60 +424,35 @@ class Zone {
   }
 
   #moveCamera(elapsed: number): void {
-    const { camera } = this.water;
-    const share = 1 - Math.exp(-elapsed / CAMERA_LAG);
-    let target: Vec3 = OVERVIEW_TARGET;
-    if (!isPressed(overviewButton)) {
-      const [x, y, z] = this.#active;
-      target = [x, y + 1.3, z];
+    if (isPressed(overviewButton)) {
+      this.camera.update(elapsed, OVERVIEW_TARGET, null);
+      return;
     }
-    const at = camera.target;
-    camera.target = [0, 1, 2].map(
-      (axis) => at[axis]! + (target[axis]! - at[axis]!) * share,
-    ) as unknown as Vec3;
-    this.#chase(elapsed);
-    if (!this.goal) return;
-    const { zoom = camera.zoom, azimuth, elevation } = this.goal;
-    camera.zoom *= (zoom / camera.zoom) ** share;
-    if (elevation !== undefined) camera.elevation += (elevation - camera.elevation) * share;
-    if (azimuth !== undefined) {
-      const turn = ((((azimuth - camera.azimuth) % 360) + 540) % 360) - 180;
-      camera.azimuth += turn * share;
-    }
-    if (Math.abs(camera.zoom / zoom - 1) < 0.005) this.goal = null;
-  }
-
-  /** Turns to look over the shoulder of the driver, unless somebody has just turned the camera. */
-  #chase(elapsed: number): void {
-    // The bulldozer turns too often, on the spot.
-    if (isPressed(overviewButton) || machine === 'excavator' || machine === 'bulldozer') return;
-    if (performance.now() - this.lastDrag < DRAG_PAUSE) return;
-    const { speed, heading } = isOnLand(machine) ? this[machine] : this.#vessel(machine);
-    const share = clamp01((speed - 0.6) / 2) * (1 - Math.exp(-elapsed / CHASE_LAG));
-    if (share === 0) return;
-    const { camera } = this.water;
-    const behind = (Math.atan2(-Math.cos(heading), Math.sin(heading)) * 180) / Math.PI;
-    const turn = ((((behind + CHASE_ANGLE - camera.azimuth) % 360) + 540) % 360) - 180;
-    camera.azimuth += turn * share;
+    const [x, y, z] = this.#active;
+    const { heading } = isOnLand(machine) ? this.land[machine] : this.#vessel(machine);
+    const speed = this.#speed;
+    // Diggers turn too often, on the spot.
+    const isDigger = machine === 'excavator' || machine === 'bulldozer';
+    this.camera.update(elapsed, [x, y + 1.3, z], {
+      speed,
+      ...(!isDigger && { heading }),
+    });
   }
 
   #showGauges(elapsed: number): void {
     if (elapsed > 0) this.#fps += (1 / elapsed - this.#fps) * 0.05;
-    const payload = (machine === 'loader' ? this.loader : this.excavator).payload;
+    const payload = this.land[machine === 'loader' ? 'loader' : 'excavator'].payload;
     this.#payload += (payload - this.#payload) * 0.08;
     if (performance.now() < this.#nextGauge) return;
     this.#nextGauge = performance.now() + 250;
-    const speed = isOnLand(machine)
-      ? Math.abs(machine === 'excavator' ? 0 : this[machine].speed)
-      : this.#vessel(machine).speed;
     const loaded = machine === 'hopper' ? this.ships.hopper : this.barge;
     gauge('fps').textContent = `${Math.round(this.#fps)} fps`;
     gauge('water').textContent = this.water.particleCount.toLocaleString(language);
     gauge('grains').textContent = this.layer.particleCount.toLocaleString(language);
     gauge('bucket').textContent = tonnes(this.#payload);
-    gauge('truckCargo').textContent = tonnes(this.truck.cargo);
+    gauge('truckCargo').textContent = tonnes(this.land.truck.cargo);
     gauge('cargo').textContent = tonnes(loaded.cargo);
-    gauge('speed').textContent = `${(speed * 3.6).toLocaleString(language, ONE_DIGIT)} km/h`;
+    gauge('speed').textContent = kilometresPerHour(this.#speed);
   }
 }
 
@@ -587,47 +462,22 @@ function holdOf(solid: object, [length, height, width]: Vec3, above: number): Ho
   return { solid, min: [-half[0], -half[1], -half[2]], max: [half[0], half[1] + above, half[2]] };
 }
 
-function showError(error: unknown): void {
-  console.error(error);
-  const isOld = error instanceof WaterError && error.code === 'unsupported';
-  const reason = error instanceof Error ? error.message : String(error);
-  const message = document.createElement('p');
-  message.className = 'error';
-  message.textContent = isOld ? text('unsupported') : `${text('failed')} ${reason}`;
-  canvas.replaceWith(message);
-}
-
-const ONE_DIGIT = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
-
-function tonnes(kilograms: number): string {
-  return `${(kilograms / 1000).toLocaleString(language, ONE_DIGIT)} t`;
-}
-
-// Starts run one after another, so quick changes never leave two simulations on one canvas.
-let queue = Promise.resolve();
-function start(): Promise<void> {
-  queue = queue
-    .then(async () => {
-      loading.hidden = false;
-      zone?.destroy();
-      zone = null;
-      // Lets the page show that something is going on first.
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      zone = await Zone.create({
-        detail: detailSelect.value as Detail,
-        isHalf: amountSelect.value === 'half',
-        isSmooth: edgeSelect.value === 'smooth',
-      });
-      loading.hidden = true;
-      // For trying things in the console.
-      Object.assign(globalThis, { zone, running: zone.water });
-    })
-    .catch((error: unknown) => {
-      loading.hidden = true;
-      showError(error);
+const start = createStarter(
+  () => {
+    zone?.destroy();
+    zone = null;
+  },
+  async () => {
+    zone = await Zone.create({
+      detail: detailSelect.value as Detail,
+      isHalf: amountSelect.value === 'half',
+      area: areaSelect.value as Area,
+      isSmooth: edgeSelect.value === 'smooth',
     });
-  return queue;
-}
+    // For trying things in the console.
+    Object.assign(globalThis, { zone, running: zone.water });
+  },
+);
 
 machineSelect.addEventListener('change', () => {
   setMachine(machineSelect.value as Machine);
@@ -645,39 +495,13 @@ overviewButton.addEventListener('click', () => setOverview(!isPressed(overviewBu
 find('[data-reset]').addEventListener('click', () => {
   zone?.reset();
 });
-const languageButton = find('[data-language]');
-languageButton.addEventListener('click', () => {
-  switchLanguage();
-  nameLanguageButton();
-});
-for (const select of [detailSelect, amountSelect, edgeSelect]) {
+for (const select of [detailSelect, amountSelect, areaSelect, edgeSelect]) {
   select.addEventListener('change', () => void start());
 }
-canvas.addEventListener('pointerdown', () => {
-  if (zone) zone.goal = null;
-});
-canvas.addEventListener('pointermove', ({ buttons }) => {
-  if (zone && buttons > 0) zone.lastDrag = performance.now();
-});
-canvas.addEventListener(
-  'wheel',
-  (event) => {
-    event.preventDefault();
-    if (!zone) return;
-    zone.goal = null;
-    const zoom = zone.water.camera.zoom * Math.exp(-event.deltaY * 0.0012);
-    zone.water.camera.zoom = Math.min(Math.max(zoom, ZOOM_RANGE[0]), ZOOM_RANGE[1]);
-  },
-  { passive: false },
-);
-
-function nameLanguageButton(): void {
-  languageButton.textContent = language === 'en' ? 'Español' : 'English';
-  languageButton.lang = language === 'en' ? 'es' : 'en';
-}
+connectCamera(canvas, () => zone?.camera);
 
 showTexts();
-nameLanguageButton();
+connectLanguageButton();
 setMachine('excavator');
 if (isPhone) find<HTMLDetailsElement>('.panel').open = false;
 const query = new URLSearchParams(location.search);
@@ -686,5 +510,6 @@ const detail = asked && asked in CELL_SIZE ? (asked as Detail) : await guessDeta
 detailSelect.value = detail;
 // On Low, half would leave too little of everything.
 amountSelect.value = query.get('particles') ?? (detail === 'low' ? 'full' : 'half');
+areaSelect.value = query.get('area') ?? (isPhone ? 'small' : 'large');
 edgeSelect.value = query.get('edge') ?? 'smooth';
 await start();

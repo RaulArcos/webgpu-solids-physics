@@ -14,8 +14,6 @@ it.skipIf(!device)('keeps the hold of a barge dry at sea', { timeout: 150_000 },
     berth: BERTH,
     seaLevel: LEVEL,
     ground: coastline,
-    thrust: 34_000,
-    topSpeed: 3.2,
   });
   const window = { width: 28, depth: 20 };
   const tank = await createTank(
@@ -56,7 +54,8 @@ it.skipIf(!device)('keeps the hold of a barge dry at sea', { timeout: 150_000 },
     const isSailing = time > 1;
     barge.update(
       {
-        throttle: isSailing && Math.abs(turn) < 1 ? 1 : 0,
+        // The rudder needs water running past it.
+        throttle: isSailing ? 1 : 0,
         rudder: isSailing && Math.abs(turn) > 0.1 ? Math.sign(turn) : 0,
       },
       0,

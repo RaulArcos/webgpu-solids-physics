@@ -7,7 +7,7 @@ export interface Watched {
   readonly particleCount: number;
   readonly resolutionScale?: number;
   readonly timings?: ReadonlyMap<string, number>;
-  onFrame(callback: () => void): unknown;
+  onFrame(callback: () => void): () => void;
 }
 
 export interface Settings {

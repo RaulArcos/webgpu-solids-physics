@@ -157,6 +157,11 @@ fn groundAt(position: vec3f) -> f32 {
 // Cells from a wall up to which its nodes are among those that a grain reads.
 const WALL_REACH = 2.0;
 
+// The slot of the nth collider. Slots in use start at two places.
+fn colliderSlot(n: u32) -> u32 {
+  return select(n, n - params.ownColliders + FIRST_BORROWED, n >= params.ownColliders);
+}
+
 struct ThinWall {
   collider: u32,
   // Away from the wall, on the side of the grain.
@@ -167,7 +172,8 @@ struct ThinWall {
 fn wallAt(position: vec3f) -> ThinWall {
   var wall = ThinWall(MAX_COLLIDERS, vec3f(0.0));
   var nearest = WALL_REACH;
-  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+  for (var n = 0u; n < params.ownColliders + params.borrowedColliders; n++) {
+    let i = colliderSlot(n);
     let shape = colliders[i].shape;
     if (shape != SHAPE_BUCKET && shape != SHAPE_CONTAINER) {
       continue;
@@ -287,7 +293,8 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lo
   settle(&particle, material, velocity - oldVelocity);
 
   var position = particle.position + velocity;
-  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+  for (var n = 0u; n < params.ownColliders + params.borrowedColliders; n++) {
+    let i = colliderSlot(n);
     // Loading a whole collider costs more than this, and most are far away.
     if (colliders[i].shape == SHAPE_NONE ||
       distance(position, colliders[i].center) > colliders[i].radius) {

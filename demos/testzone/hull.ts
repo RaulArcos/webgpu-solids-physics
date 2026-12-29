@@ -2,6 +2,7 @@ import type { Mesh, Vec3 } from 'webgpu-solids-physics';
 import type { BoatModel } from 'webgpu-water-physics';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import { clamp01, mix } from '../island/shapes';
+import { drawFrigateTop } from './frigate';
 
 /**
  * Draws the boats of the water engine as meshes, which can be seen from any distance. The outline of the
@@ -16,6 +17,16 @@ export interface HullLooks {
   readonly waterline: number;
   /** Rows of containers from stern to bow, each as many tiers high. */
   readonly bays?: readonly number[];
+  /** Draws a warship on the hull instead of what the model has there. */
+  readonly isFrigate?: boolean;
+}
+
+interface HullFinish {
+  readonly paint: Finish;
+  readonly below: Finish;
+  readonly line: Finish;
+  readonly rail: Finish;
+  readonly deck: Finish;
 }
 
 const RAIL: Finish = ['#6b4a30', 0.15];
@@ -39,16 +50,36 @@ const CONTAINERS: readonly Finish[] = [
   ['#7a4a77', 0.2],
 ];
 
+const NAVY = {
+  below: ['#5c2723', 0.2],
+  line: ['#23272a', 0.3],
+  deck: ['#565d62', 0.15],
+} as const satisfies Record<string, Finish>;
+
 const STATIONS = 30;
 /** Height of the wall around the deck, and its thickness, in half heights and half widths. */
 const RAIL_HEIGHT = 0.2;
 const RAIL_WIDTH = 0.07;
 
-export function drawBoat({ model, size, paint, waterline, bays }: HullLooks): Mesh {
+export function drawBoat(looks: HullLooks): Mesh {
+  const { model, size, waterline, bays } = looks;
   const mesh = new MeshBuilder();
   const [ex, ey, ez] = [size[0] / 2, size[1] / 2, size[2] / 2];
   const floor = model === 'dinghy' ? 0.35 : 0;
-  drawHull(mesh, [ex, ey, ez], waterline, floor, [paint, 0.4], bays ? STEEL_DECK : DECK);
+  const paint: Finish = [looks.paint, 0.4];
+  if (looks.isFrigate) {
+    drawHull(mesh, [ex, ey, ez], waterline, floor, { ...NAVY, paint, rail: paint });
+    drawFrigateTop(mesh, [ex, ey, ez], deckAt(0) * ey);
+    return mesh.build();
+  }
+  const deck = bays ? STEEL_DECK : DECK;
+  drawHull(mesh, [ex, ey, ez], waterline, floor, {
+    paint,
+    below: BELOW,
+    line: LINE,
+    rail: RAIL,
+    deck,
+  });
 
   /** A box in shares of half the size of the boat. */
   const box = ([x, y, z]: Vec3, [w, h, d]: Vec3, finish: Finish) =>
@@ -145,15 +176,17 @@ export function shareBelow(top: number): number {
   return (sum * step) / (2 * stations);
 }
 
+/** Height of the deck in half heights, which rises towards both ends. */
+const deckAt = (u: number) => 0.02 + 0.3 * Math.max(u, 0) ** 2 + 0.08 * Math.max(-u, 0) ** 2;
+
 function drawHull(
   mesh: MeshBuilder,
   [ex, ey, ez]: Vec3,
   waterline: number,
   floor: number,
-  paint: Finish,
-  deckFinish: Finish,
+  finishes: HullFinish,
 ): void {
-  const deckAt = (u: number) => 0.02 + 0.3 * Math.max(u, 0) ** 2 + 0.08 * Math.max(-u, 0) ** 2;
+  const { paint, below: bottom, line, rail } = finishes;
   const at = (u: number, y: number, side: number, inset = 0): Vec3 => {
     const along = u * ex * mix(0.8, 1, clamp01((y + 1) / 1.2));
     return [along, y * ey, side * Math.max(ez * fullness(u, y) - inset, 0)];
@@ -171,9 +204,9 @@ function drawHull(
   };
   const below = levels(0).indexOf(waterline);
   const finishOf = (level: number, count: number) => {
-    if (level < below) return BELOW;
-    if (level === below) return LINE;
-    return level === count - 2 ? RAIL : paint;
+    if (level < below) return bottom;
+    if (level === below) return line;
+    return level === count - 2 ? rail : paint;
   };
   for (let i = 0; i < STATIONS; i++) {
     // Closer together at the bow, where the outline bends.
@@ -199,7 +232,7 @@ function drawHull(
         at(b, topB, side, wall),
         at(a, topA, side, wall),
         flip,
-        RAIL,
+        rail,
       );
       // The inside of that wall, and half of the deck.
       const inner = (u: number, y: number): Vec3 => {
@@ -208,8 +241,15 @@ function drawHull(
       };
       quad(inner(a, topA), inner(b, topB), inner(b, deckB), inner(a, deckA), flip, paint);
       const middle = (u: number, y: number): Vec3 => [at(u, y, 0)[0], y * ey, 0];
-      quad(inner(a, deckA), inner(b, deckB), middle(b, deckB), middle(a, deckA), flip, deckFinish);
-      quad(at(b, -1, side), at(a, -1, side), middle(a, -1), middle(b, -1), flip, BELOW);
+      quad(
+        inner(a, deckA),
+        inner(b, deckB),
+        middle(b, deckB),
+        middle(a, deckA),
+        flip,
+        finishes.deck,
+      );
+      quad(at(b, -1, side), at(a, -1, side), middle(a, -1), middle(b, -1), flip, bottom);
     }
   }
   // The flat stern, outside and inside.

@@ -27,6 +27,16 @@ const options: SimulationOptions = {
 const layers = (...fills: Fill[]) => fills.map((fill, i) => toLayer(fill, i, tank));
 
 describe('createSimulationConfig', () => {
+  it('makes the cells larger when the GPU could not handle the grid', () => {
+    const tank = { width: 64, height: 7.5, depth: 64 };
+    const { gridSize, cellSize } = createSimulationConfig({ ...options, tank, cells: 5_000_000 });
+    const blocks = gridSize.reduce((product, cells) => product * Math.ceil(cells / 4), 1);
+    expect(blocks).toBeLessThanOrEqual(65_535);
+    // Not by more than needed.
+    expect(blocks).toBeGreaterThan(60_000);
+    expect(gridSize[0] * cellSize).toBeCloseTo(64, 0);
+  });
+
   it('takes longer steps with a higher margin or a lower pile', () => {
     const { timeStep } = createSimulationConfig(options);
     expect(

@@ -33,6 +33,18 @@ fn worldCollider(index: u32) -> Collider {
   return collider;
 }
 
+// Whether a ray may hit a collider that is drawn. Quick, because most rays miss most of them.
+fn mayHit(index: u32, origin: vec3f, direction: vec3f) -> bool {
+  if (colliders[index].shape == SHAPE_NONE || colliderColors[index].a > 0.0) {
+    return false;
+  }
+  let offset = colliders[index].center * frame.cellSize + frame.tankMin - origin;
+  // A bit more than it is, for rounding.
+  let radius = colliders[index].radius * frame.cellSize * 1.01;
+  let miss = offset - direction * max(dot(offset, direction), 0.0);
+  return dot(miss, miss) < radius * radius;
+}
+
 // Distance to a collider's surface, or NO_HIT. Boats count as their bounding box, which is only
 // used for the shadow they throw.
 fn intersectCollider(collider: Collider, origin: vec3f, direction: vec3f) -> f32 {
@@ -60,8 +72,7 @@ fn intersectCollider(collider: Collider, origin: vec3f, direction: vec3f) -> f32
 fn colliderShade(origin: vec3f) -> f32 {
   let sun = normalize(SUN_DIRECTION);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    if (colliders[i].shape != SHAPE_NONE && colliderColors[i].a == 0.0 &&
-      intersectCollider(worldCollider(i), origin, sun) < NO_HIT) {
+    if (mayHit(i, origin, sun) && intersectCollider(worldCollider(i), origin, sun) < NO_HIT) {
       return 0.0;
     }
   }
@@ -182,10 +193,10 @@ fn traceScene(origin: vec3f, direction: vec3f) -> SceneHit {
   }
   let entry = origin + direction * start;
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
-    let collider = worldCollider(i);
-    if (collider.shape == SHAPE_NONE || colliderColors[i].a > 0.0) {
+    if (!mayHit(i, origin, direction)) {
       continue;
     }
+    let collider = worldCollider(i);
     let isCut = tank.near > 0.0 && colliderSurface(collider, entry).distance < 0.0;
     let distance = select(intersectCollider(collider, origin, direction), start, isCut);
     if (distance >= start && distance <= tank.far && distance < result.distance) {

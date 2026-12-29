@@ -17,6 +17,8 @@ import {
 const NONE: Vec3 = [0, 0, 0];
 const ATTACHMENTS_SIZE = AttachmentLayout.size * MAX_COLLIDERS;
 const BODIES_SIZE = BodyLayout.size * MAX_BODIES;
+/** Metres in one frame. A guided body does not travel further than this, it is put down there. */
+const LONGEST_GLIDE = 1;
 
 /** Coulomb friction of 0 means "not set" on the GPU. */
 const NO_FRICTION = 1e-6;
@@ -40,6 +42,7 @@ interface Placed {
   rotation: Quaternion;
   readonly startPosition: Vec3;
   readonly startRotation: Quaternion;
+  isGuided: boolean;
 }
 
 /**
@@ -113,7 +116,7 @@ export class BodySet {
     this.#bodies.forEach((placed, index) => {
       if (placed && !parts.has(placed.body)) this.#bodies[index] = null;
     });
-    for (const [body, colliders] of parts) this.#updateBody(body, colliders);
+    for (const [body, colliders] of parts) this.#updateBody(body, colliders, elapsed);
     slots.forEach((collider, index) => this.#updateAttachment(collider, index, elapsed));
     this.#active = this.#attached.some((attached) => attached !== null);
     this.#isRestarted = false;
@@ -180,7 +183,7 @@ export class BodySet {
     this.#readback.destroy();
   }
 
-  #updateBody(body: Body, parts: readonly Collider[]): void {
+  #updateBody(body: Body, parts: readonly Collider[], elapsed: number): void {
     let index = this.indexOf(body);
     if (index === -1) {
       index = this.#bodies.indexOf(null);
@@ -189,16 +192,20 @@ export class BodySet {
       }
       const { position, rotation = NO_ROTATION } = body;
       const start = { startPosition: position, startRotation: rotation };
-      const placed = { body, position, rotation, ...start };
+      const placed = { body, position, rotation, ...start, isGuided: false };
       this.#bodies[index] = placed;
       this.#uploadPose(placed);
     }
     const placed = this.#bodies[index]!;
     const { position, rotation = NO_ROTATION, force = NONE, torque = NONE } = body;
+    const isGuided = body.guided === true && !body.parked;
+    const before = { position: placed.position, rotation: placed.rotation };
     if (position !== placed.position || rotation !== placed.rotation) {
       placed.position = position;
       placed.rotation = rotation;
-      this.#uploadPose(placed);
+      const isFar = length(subtract(position, before.position)) > LONGEST_GLIDE;
+      if (!isGuided || isFar) this.#uploadPose(placed);
+      if (isFar) placed.isGuided = false;
     }
 
     const { cellSize, timeStep } = this.#config;
@@ -208,7 +215,8 @@ export class BodySet {
     const values = new StructArray(BodyLayout);
     values.set(0, {
       centerOfMass: scale(centerOfMass, 1 / cellSize),
-      inverseMass: particle / mass,
+      // Nothing pushes a body without it.
+      inverseMass: body.parked || isGuided ? 0 : particle / mass,
       // Columns of a matrix are padded to four numbers.
       inverseInertia: inverseInertia.flatMap((column) => [
         ...scale(column, particle * cellSize ** 2),
@@ -216,10 +224,25 @@ export class BodySet {
       ]),
       push: scale(force, toPush),
       twist: scale(torque, toPush / cellSize),
+      ...(isGuided && this.#guide(placed.isGuided ? before : placed, placed, elapsed)),
     });
+    placed.isGuided = isGuided;
     const { offsets, size } = BodyLayout;
     const start = offsets.centerOfMass;
     this.#write(this.bodyBuffer, index * size + start, values.data, start, size - start);
+  }
+
+  /** The way from one pose to the next during a frame. */
+  #guide(from: Required<Posed>, to: Required<Posed>, elapsed: number) {
+    const { cellSize, timeStep, tankOrigin } = this.#config;
+    const perStep = elapsed > 0 ? timeStep / elapsed : 0;
+    return {
+      guided: 1,
+      goal: scale(subtract(from.position, tankOrigin), 1 / cellSize),
+      goalRotation: from.rotation,
+      push: scale(subtract(to.position, from.position), perStep / cellSize),
+      twist: scale(angularVelocity(from.rotation, to.rotation, 1), perStep),
+    };
   }
 
   /** Everything before `centerOfMass`. The GPU changes this part itself. */
@@ -270,7 +293,7 @@ export class BodySet {
       rotation,
       friction: friction === undefined ? 0 : Math.max(friction, NO_FRICTION),
       belt: (belt * timeStep) / cellSize,
-      measured: body || measureLoad ? 1 : 0,
+      measured: (body && !body.parked) || measureLoad ? 1 : 0,
       digs: Math.min(Math.max(digs, 0), 1),
       moveRate: (length(subtract(position, attached.position)) / cellSize) * perStep,
       turnRate: length(turn) * perStep,
@@ -309,7 +332,7 @@ export class BodySet {
     const { offsets, size } = BodyLayout;
     this.#bodies.forEach((placed, index) => {
       // The user moved it while the read was on its way. The next update uploads that.
-      if (!placed || placed.body.position !== placed.position) return;
+      if (!placed || placed.body.guided || placed.body.position !== placed.position) return;
       const start = (ATTACHMENTS_SIZE + index * size) / 4;
       const [x, y, z] = scale(vectorAt(data, start + offsets.position / 4), cellSize);
       const turn = start + offsets.rotation / 4;

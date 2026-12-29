@@ -80,9 +80,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   layers = (layers & ~(15u << 20u)) | (top << 20u);
   state = (state & ~(0xff00u | STIRRED)) | (min(u32(round(crust * 8.0)), 255u) << 8u);
 
-  if (height >= area.seaLevel - 1.0) {
+  // Less than a cell below the sea there may be no particles, so a beach stays as it was. Otherwise the
+  // waterline would jump wherever the window gets to it.
+  if (height >= area.seaLevel) {
     state &= ~WET;
-  } else {
+  } else if (height < area.seaLevel - 1.0) {
     // Hollows stay dry until water gets in.
     let middle = u32(max(mix(height, area.seaLevel, 0.3), height + 0.7));
     let water = waterGrid[stored.x + size.x * (middle + size.y * stored.z)].w;

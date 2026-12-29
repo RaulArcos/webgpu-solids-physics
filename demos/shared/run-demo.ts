@@ -5,6 +5,7 @@ import {
   type SolidsOptions,
 } from 'webgpu-solids-physics';
 import { isPhone, startingParticles } from './device-speed';
+import { hideLoadingOnceDrawn, showLoading } from './loading';
 import { Panel, presetOptions, type Settings, type Watched } from './panel';
 import { showError } from './show-error';
 
@@ -40,11 +41,13 @@ export async function runStage<T extends Running>(stage: Stage<T>): Promise<void
   let running: T | null = null;
 
   const start = async (settings: Settings) => {
+    showLoading();
     running?.destroy();
     running = null;
     running = await stage.create(canvas, settings);
     stage.apply(running, settings);
     panel.watch(running);
+    hideLoadingOnceDrawn(running);
     // For trying things in the console.
     Object.assign(globalThis, { running });
   };

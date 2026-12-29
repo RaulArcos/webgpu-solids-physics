@@ -23,12 +23,20 @@ export interface Tank {
 }
 
 /** Of water particles and of packed grains. Both start with the position. */
-const PARTICLE_WORDS = 20;
+/** Both engines keep the positions of all particles first, four words for each. */
+const PLACE_WORDS = 4;
 const SIZE = 64;
 const FRAME_SECONDS = 1 / 60;
 
-/** Runs `createWater` as a page would, on a small stand-in for the browser around it. */
-export async function createTank(water: WaterOptions, solids: SolidsLayerOptions): Promise<Tank> {
+/**
+ * Runs `createWater` as a page would, on a small stand-in for the browser around it. The water starts
+ * outside of soil and of what `isTaken`.
+ */
+export async function createTank(
+  water: WaterOptions,
+  solids: SolidsLayerOptions,
+  isTaken: (point: Vec3) => boolean = () => false,
+): Promise<Tank> {
   const buffers: Buffers = new Map();
   let texture: GPUTexture | null = null;
   let frame: ((time: number) => void) | null = null;
@@ -54,10 +62,15 @@ export async function createTank(water: WaterOptions, solids: SolidsLayerOptions
       },
     },
   });
+  // Each tank needs its own frames when there are two.
+  const useFrames = () =>
+    Object.assign(globalThis, {
+      requestAnimationFrame: (callback: (time: number) => void) => ((frame = callback), 1),
+      cancelAnimationFrame: () => (frame = null),
+    });
+  useFrames();
   Object.assign(globalThis, {
     devicePixelRatio: 1,
-    requestAnimationFrame: (callback: (time: number) => void) => ((frame = callback), 1),
-    cancelAnimationFrame: () => (frame = null),
     ResizeObserver: class {
       observe() {}
       disconnect() {}
@@ -101,7 +114,9 @@ export async function createTank(water: WaterOptions, solids: SolidsLayerOptions
         drift = frame.driftCells ?? drift;
         attached.beginFrame(encoder, frame);
       };
-      return { ...attached, beginFrame };
+      const occupies = (x: number, y: number, z: number) =>
+        attached.occupies(x, y, z) || isTaken([x, y, z]);
+      return { ...attached, beginFrame, occupies };
     },
   };
   const running = await createWater(canvas, {
@@ -113,10 +128,10 @@ export async function createTank(water: WaterOptions, solids: SolidsLayerOptions
 
   const positions = async (label: string, count: number): Promise<Vec3[]> => {
     const buffer = buffers.get(label)![0]!;
-    const data = await readBuffer(host.device, buffer, count * PARTICLE_WORDS * 4);
+    const data = await readBuffer(host.device, buffer, count * PLACE_WORDS * 4);
     return Array.from({ length: count }, (_, i) => {
       const at = (axis: 0 | 1 | 2) =>
-        data[i * PARTICLE_WORDS + axis]! * host.cellSize + host.tankOrigin[axis];
+        data[i * PLACE_WORDS + axis]! * host.cellSize + host.tankOrigin[axis];
       return [at(0), at(1), at(2)] as const;
     });
   };
@@ -133,6 +148,7 @@ export async function createTank(water: WaterOptions, solids: SolidsLayerOptions
         if (errors.length > 0) throw errors[0]!;
         if (!next) throw new Error('The water stopped');
         time += FRAME_SECONDS * 1000;
+        useFrames();
         next(time);
         await host.device.queue.onSubmittedWorkDone();
       }

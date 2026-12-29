@@ -48,6 +48,14 @@ export class Roller extends Rover {
     this.models = [{ mesh: drawFrame(), body }, ...this.#drums.map(({ model }) => model)];
   }
 
+  protected get tool(): readonly number[] {
+    return [];
+  }
+
+  protected moveTool(): void {
+    this.#pose();
+  }
+
   protected work(): void {
     this.#pose();
   }

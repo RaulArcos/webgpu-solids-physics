@@ -8,6 +8,7 @@ import {
 import type { BoxCollider } from 'webgpu-water-physics';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import type { Box, Obstacle } from '../excavator/skip';
+import { installMachinery, type Controls } from './machinery';
 import { BERTH, DRAUGHT, HULL, QUAY, SEA_LEVEL } from './landscape';
 
 /** Where a barge is, if that is not the coast. */
@@ -16,10 +17,8 @@ export interface Waters {
   readonly seaLevel: number;
   /** Height of the land and the bottom of the sea, which it can run aground on. */
   readonly ground?: (x: number, z: number) => number;
-  /** Of the engine in newtons. */
+  /** Of the engine in newtons. With much more than usual, the bow wave comes over the bow. */
   readonly thrust?: number;
-  /** m/s that the skipper keeps to, 3.2 by default. Much faster, the bow wave comes over the bow. */
-  readonly topSpeed?: number;
 }
 
 /** What the skipper does, each from -1 to 1. */
@@ -36,9 +35,8 @@ const WALL = 0.38;
 const CABIN = { x: -3.1, from: 1.75, to: 3.35, length: 1.3 } as const;
 
 const GRAVITY = 9.81;
-const THRUST = 26_000;
-const TOP_SPEED = 3.2;
-const STEERING = 42_000;
+const THRUST = 19_000;
+const MACHINERY = { propellers: 1, propellerRadius: 0.5, rudderArea: 1.4, keelArea: 1.2 } as const;
 /**
  * A real barge has a sloping bow that rides up on the water ahead. The hull that the water feels is a
  * plain box, which would dig itself in. In N at 1 m/s, growing with the square of the speed.
@@ -75,20 +73,21 @@ export class Barge implements Obstacle {
   readonly walls: readonly Box[];
   moored = true;
   readonly #waters: Waters;
-  readonly #thrust: number;
+  readonly #controls: Controls;
   #last: Vec3;
   #velocity: Vec3 = [0, 0, 0];
   /** How badly the stern and the bow are stuck, from 0. */
   #aground: [stern: number, bow: number] = [0, 0];
   #idle = 0;
   #cargo = 0;
+  /** What the machinery really does. */
+  #pulled: readonly [throttle: number, rudder: number] = [0, 0];
   /** Average seconds per frame. */
   #frame = FULL_STRENGTH_FRAME;
 
   constructor(waters: Waters = { berth: BERTH, seaLevel: SEA_LEVEL }) {
     const { berth, seaLevel, thrust = THRUST } = waters;
     this.#waters = waters;
-    this.#thrust = thrust;
     this.collider = {
       shape: 'box',
       position: [berth[0], seaLevel - DRAUGHT + HULL[1] / 2, berth[1]],
@@ -98,6 +97,15 @@ export class Barge implements Obstacle {
       hollow: true,
       visible: false,
     };
+    this.#controls = installMachinery(
+      this.collider,
+      { ...MACHINERY, thrust },
+      {
+        reach: [HULL[0] / 2, HULL[2] / 2],
+        bottom: -HULL[1] / 2,
+        waterline: DRAUGHT - HULL[1] / 2,
+      },
+    );
     this.model = { mesh: drawBarge(), body: this.collider };
     this.#last = this.collider.position;
     const [w, h, d] = this.max;
@@ -157,14 +165,27 @@ export class Barge implements Obstacle {
     this.#last = this.collider.position;
   }
 
-  /** Call every frame. `weight` is what presses down on it, in N. */
-  update({ throttle, rudder }: Helm, weight: number, elapsed: number): void {
+  /** What someone else needs to know to show it the same way, besides where it is. */
+  get motion(): readonly number[] {
+    return this.#pulled;
+  }
+
+  /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
+  follow([throttle = 0, rudder = 0]: readonly number[], weight: number, elapsed: number): void {
     if (elapsed <= 0) return;
+    this.moored = false;
+    this.#pull(throttle, rudder);
+    this.#measure(weight, elapsed);
+  }
+
+  #pull(throttle: number, rudder: number): void {
+    this.#pulled = [throttle, rudder];
+    this.#controls.set(throttle, rudder);
+  }
+
+  /** Works out how fast it goes and what it carries. */
+  #measure(weight: number, elapsed: number): void {
     const { position } = this.collider;
-    const { berth } = this.#waters;
-    this.#frame += (elapsed - this.#frame) * 0.1;
-    const damping = Math.min(FULL_STRENGTH_FRAME / this.#frame, 1);
-    const stiffness = damping ** 2;
     const share = 1 - Math.exp(-elapsed / 0.15);
     this.#velocity = [0, 1, 2].map((axis) => {
       const now = (position[axis]! - this.#last[axis]!) / elapsed;
@@ -173,6 +194,17 @@ export class Barge implements Obstacle {
     this.#last = position;
     const pressing = Math.max(weight / GRAVITY, 0);
     this.#cargo += (pressing - this.#cargo) * (1 - Math.exp(-elapsed / WEIGHING_SECONDS));
+  }
+
+  /** Call every frame. `weight` is what presses down on it, in N. */
+  update({ throttle, rudder }: Helm, weight: number, elapsed: number): void {
+    if (elapsed <= 0) return;
+    const { position } = this.collider;
+    const { berth } = this.#waters;
+    this.#frame += (elapsed - this.#frame) * 0.1;
+    const damping = Math.min(FULL_STRENGTH_FRAME / this.#frame, 1);
+    const stiffness = damping ** 2;
+    this.#measure(weight, elapsed);
 
     const isDriven = throttle !== 0 || rudder !== 0;
     this.#idle = isDriven ? 0 : this.#idle + elapsed;
@@ -185,13 +217,10 @@ export class Barge implements Obstacle {
     const ahead = rotateVector(this.#rotation, [1, 0, 0]);
     const [vx, , vz] = this.#velocity;
     // Aground, it can only get back the way it came.
-    const { topSpeed = TOP_SPEED } = this.#waters;
-    const governor = Math.min(Math.max((topSpeed - this.speed) / 0.5, 0), 1);
-    const power =
-      throttle * this.#thrust * governor * Math.max(1 - this.#aground[throttle < 0 ? 0 : 1], 0);
-    let force: [number, number, number] = [ahead[0] * power, 0, ahead[2] * power];
-    // The rudder needs water running past it, but the bow thruster helps when there is none.
-    let turning = rudder * STEERING * (0.6 + 0.4 * Math.min(this.speed, 1));
+    const free = Math.max(1 - this.#aground[throttle < 0 ? 0 : 1], 0);
+    this.#pull(this.moored ? 0 : throttle * free, this.moored ? 0 : rudder);
+    let force: [number, number, number] = [0, 0, 0];
+    let turning = 0;
     if (this.moored) {
       force = [
         (berth[0] - position[0]) * LINE_STIFFNESS * stiffness - vx * LINE_DAMPING * damping,

@@ -175,8 +175,6 @@ class Island {
       berth: BERTH,
       seaLevel: SEA_LEVEL,
       ground: seaFloor,
-      thrust: 34_000,
-      topSpeed: 3.2,
     });
     const truck = new Truck(onSurface(TRUCK_START), obstacles);
     const excavator = new Excavator(onSurface(START), [barge, truck, ...obstacles], 2.4);

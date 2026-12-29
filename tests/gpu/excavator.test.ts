@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { Autopilot } from '../../demos/excavator/autopilot';
-import { Excavator } from '../../demos/excavator/excavator';
+import { Excavator, LEVERS_AT_REST } from '../../demos/excavator/excavator';
+import type { Joints } from '../../demos/excavator/geometry';
 import { Skip } from '../../demos/excavator/skip';
 import { DIG_DEPTH, groundLevel, LAYERS, SKIP, SOILS, START } from '../../demos/excavator/terrain';
+import {
+  DEPTH,
+  exposure,
+  onSurface,
+  PLACES,
+  SEA_LEVEL,
+  surface,
+  terrainAt,
+  WORLD,
+  ZONE_SOILS,
+} from '../../demos/testzone/zone';
+import { createTank } from './coupled-harness';
 import { createSimulation, device, readParticles, run, syncColliders } from './harness';
 
 const TANK = { width: 15, height: 6.5, depth: 15 };
@@ -57,5 +70,56 @@ describe.skipIf(!device)('the excavator', () => {
     expect(counted / carried).toBeGreaterThan(0.6);
     expect(skip.weight / counted).toBeGreaterThan(0.7);
     expect(skip.weight / counted).toBeLessThan(1.3);
+  });
+
+  it('fills its bucket on land that can be dug everywhere', { timeout: 60_000 }, async () => {
+    const [place] = PLACES.dirt;
+    const excavator = new Excavator(onSurface(place));
+    const window = { width: 20, depth: 16 };
+    const cell = 0.25;
+    const tank = await createTank(
+      {
+        tank: { width: 80, height: 7.5, depth: 70 },
+        endless: true,
+        seabed: { ...WORLD, height: surface, exposure },
+        detailArea: { ...window, center: place },
+        fill: SEA_LEVEL / 7.5,
+        particles: (window.width * window.depth * SEA_LEVEL * 4) / cell ** 3,
+        performance: { maxWaterDepth: 2.6 },
+      },
+      {
+        world: WORLD,
+        materials: ZONE_SOILS,
+        material: 'topsoil',
+        terrain: { at: terrainAt, seaLevel: SEA_LEVEL, depth: DEPTH, give: 0.12 },
+        colliders: [...excavator.colliders],
+        performance: { stepHeight: 'tank' },
+      },
+    );
+    tank.layer.focus = place;
+    const scoop: readonly (Partial<Joints> & { until: number })[] = [
+      { boom: 0.55, stick: -0.8, bucket: -0.5, until: 2.6 },
+      { boom: -0.15, stick: -1.05, bucket: -0.7, until: 4.8 },
+      { boom: -0.12, stick: -1.9, bucket: -1.2, until: 7 },
+      { boom: 0.05, stick: -2.1, bucket: -2.3, until: 8.6 },
+      { boom: 0.75, bucket: -2.5, until: 11.6 },
+    ];
+    let before = 0;
+    for (const { until, ...pose } of scoop) {
+      while (tank.water.time < until) {
+        const { time } = tank.water;
+        const levers = { ...LEVERS_AT_REST };
+        for (const joint of ['boom', 'stick', 'bucket'] as const) {
+          const missing = (pose[joint] ?? excavator.joints[joint]) - excavator.joints[joint];
+          levers[joint] = Math.min(Math.max(missing / 0.12, -1), 1);
+        }
+        excavator.update(levers, time - before);
+        before = time;
+        await tank.run(FRAME);
+      }
+    }
+    tank.destroy();
+    // Without teeth that go in, it scrapes together less than half a tonne.
+    expect(excavator.payload).toBeGreaterThan(1500);
   });
 });

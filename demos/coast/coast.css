@@ -21,13 +21,6 @@
   display: none !important;
 }
 
-.loading {
-  position: fixed;
-  inset: 45dvh 0 auto;
-  margin: 0;
-  text-align: center;
-}
-
 @media (max-width: 600px) {
   .coast .operator {
     width: auto;

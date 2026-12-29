@@ -16,6 +16,17 @@ export interface Body {
   force?: Vec3;
   /** Extra turning force in newton metres around the world axes. */
   torque?: Vec3;
+  /**
+   * Holds it where it is, so that the ground around it can fall asleep. For machines that nobody
+   * uses: nothing moves them, and their loads keep the last value.
+   */
+  parked?: boolean;
+  /**
+   * Goes where `position` and `rotation` say, whatever pushes against it, and shoves the ground aside
+   * on the way. For machines that something else moves, such as another player. Set a pose in every
+   * frame: it glides from one to the next, and a step of more than a metre puts it down there.
+   */
+  guided?: boolean;
 }
 
 /** What the material does to a collider, averaged over the last moment. In world directions. */

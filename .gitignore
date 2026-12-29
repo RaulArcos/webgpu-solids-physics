@@ -3,6 +3,8 @@ dist/
 dist-demos/
 dist-coast/
 dist-island/
+dist-lake/
+dist-relay/
 dist-testzone/
 .claude/settings.local.json
 *.log

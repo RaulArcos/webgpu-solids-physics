@@ -115,6 +115,17 @@ export class Loader extends Rover {
     this.#pose();
   }
 
+  protected get tool(): readonly number[] {
+    return [this.#raised, this.#tilted, this.#steering];
+  }
+
+  protected moveTool([raised = 0, tilted = 0, steering = 0]: readonly number[]): void {
+    this.#raised = Math.min(Math.max(raised, ARMS.min), ARMS.max);
+    this.#tilted = Math.min(Math.max(tilted, TILT.min), TILT.max);
+    this.#steering = steering;
+    this.#pose();
+  }
+
   protected park(): void {
     this.#raised = ARMS.parked;
     this.#tilted = TILT.parked;

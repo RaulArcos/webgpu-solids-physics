@@ -36,6 +36,8 @@ const DEEPEST_WATER = 3;
 const WAVE_SECONDS = 4.2;
 /** Metres that the wave maker moves at most. */
 const WAVE_STROKE = 0.75;
+/** Below this, everything runs slower instead of in larger steps. */
+const REAL_TIME_FPS = 28;
 /** Seconds until gravity is at its full strength. At once, the sea would sink and spring back. */
 const SETTLING_SECONDS = 2.5;
 /** How far its middle starts behind the edge of the tank. */
@@ -198,7 +200,7 @@ class Coast {
       ],
       extensions: [layer],
       pixelRatio: isPhone ? 1.25 : Math.min(Math.max(devicePixelRatio, 1.5), 2),
-      realTimeFps: 28,
+      realTimeFps: REAL_TIME_FPS,
       onError: showError,
     });
     return new Coast(water, layer, excavator, looks, barge, own);
@@ -236,7 +238,8 @@ class Coast {
   }
 
   #update(elapsed: number): void {
-    this.#age += elapsed;
+    // On a slow device less time passes in the water than outside of it.
+    this.#age += Math.min(elapsed, 1 / REAL_TIME_FPS);
     this.water.gravity = [0, -9.81 * Math.min(0.05 + this.#age / SETTLING_SECONDS, 1), 0];
     let levers = operator.read();
     const isTouched = Object.values(levers).some((pull) => pull !== 0);

@@ -23,7 +23,10 @@ const MAX_BODY_SPIN = 0.05;
 // How far from its origin a body touches the ground, in metres.
 const BODY_REACH = 2.5;
 
-// Motion of the body, at its centre of mass.
+// Share per substep of what a guided body is off its way that it catches up.
+const CATCH_UP = 0.08;
+
+// Motion of the body, at its centre of mass. That of a guided one is at its origin.
 var<private> center: vec3f;
 var<private> velocity: vec3f;
 var<private> spin: vec3f;
@@ -176,7 +179,7 @@ fn advancePart(index: u32) {
   partSpin[index] = rotate(orientation, around);
 }
 
-// Holds a body in place while the window is elsewhere.
+// Holds a body in place while it is parked or the window is elsewhere.
 fn freezeBody(body: u32) {
   bodies[body].velocity = vec3f(0.0);
   bodies[body].spin = vec3f(0.0);
@@ -230,6 +233,34 @@ fn moveBody(body: u32) {
   bodies[body].velocity = velocity;
   bodies[body].spin = spin;
 
+  takePartsAlong(position);
+}
+
+// Follows its goal whatever is in the way.
+fn guideBody(body: u32) {
+  let goal = bodies[body].goal;
+  let goalRotation = bodies[body].goalRotation;
+  orientation = bodies[body].rotation;
+  velocity = bodies[body].push + (goal - bodies[body].position) * CATCH_UP;
+  let off = multiply(goalRotation, vec4f(-orientation.xyz, orientation.w));
+  spin = bodies[body].twist + 2.0 * off.xyz * select(-1.0, 1.0, off.w >= 0.0) * CATCH_UP;
+  for (var n = 0u; n < partCount; n++) {
+    let i = parts[n];
+    advancePart(i);
+  }
+
+  center = bodies[body].position + velocity;
+  orientation = turn(orientation, spin);
+  bodies[body].position = center;
+  bodies[body].rotation = orientation;
+  bodies[body].velocity = velocity;
+  bodies[body].spin = spin;
+  bodies[body].goal = goal + bodies[body].push;
+  bodies[body].goalRotation = turn(goalRotation, bodies[body].twist);
+  takePartsAlong(center);
+}
+
+fn takePartsAlong(position: vec3f) {
   for (var n = 0u; n < partCount; n++) {
     let i = parts[n];
     let place = position + rotate(orientation, attachments[i].heldOffset);
@@ -257,12 +288,12 @@ fn main(@builtin(workgroup_id) id: vec3u) {
       torques[i] = takeTorque(i) * colliders[i].radius;
     }
   }
-  if (bodies[body].inverseMass > 0.0) {
-    if (isBodyCovered(bodies[body].position)) {
-      moveBody(body);
-    } else {
-      freezeBody(body);
-    }
+  if (bodies[body].inverseMass > 0.0 && isBodyCovered(bodies[body].position)) {
+    moveBody(body);
+  } else if (bodies[body].guided == 1u) {
+    guideBody(body);
+  } else {
+    freezeBody(body);
   }
   let share = 1.0 - exp(-params.timeStep / LOAD_SECONDS);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {

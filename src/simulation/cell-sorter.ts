@@ -1,4 +1,4 @@
-import { BLOCK_SIZE, particleBytes, particleWgsl } from './layouts';
+import { BLOCK_SIZE, particleFormat, particleWgsl, type ParticleFormat } from './layouts';
 import countParticlesWgsl from './shaders/count-particles.wgsl?raw';
 import gridWgsl from './shaders/grid.wgsl?raw';
 import placeParticlesWgsl from './shaders/place-particles.wgsl?raw';
@@ -32,12 +32,12 @@ export class CellSorter {
   readonly #sums: { stage: Stage; items: number }[] = [];
   readonly #spreads: { stage: Stage; items: number }[] = [];
   readonly #place: Stage;
-  readonly #particleBytes: number;
+  readonly #format: ParticleFormat;
 
   constructor(device: GPUDevice, sources: SorterSources) {
     const { params, particles, packed, blocks, constants } = sources;
     this.#particles = particles;
-    this.#particleBytes = particleBytes(packed);
+    this.#format = particleFormat(packed);
     const { STORAGE, COPY_SRC, COPY_DST } = GPUBufferUsage;
     this.#sorted = device.createBuffer({
       label: 'sorted particles',
@@ -83,7 +83,7 @@ export class CellSorter {
       'place particles',
       [
         constants,
-        `const PARTICLE_WORDS = ${this.#particleBytes / 4}u;\n`,
+        `const ROWS = ${this.#format.rows}u;\nconst ROW_WORDS = ${this.#format.rowWords}u;\n`,
         gridWgsl,
         placeParticlesWgsl,
       ],
@@ -99,8 +99,12 @@ export class CellSorter {
     for (const { stage, items } of this.#spreads) runStage(pass, stage, items);
     runStage(pass, this.#place, particleCount);
     pass.end();
-    const size = particleCount * this.#particleBytes;
-    encoder.copyBufferToBuffer(this.#sorted, 0, this.#particles, 0, size);
+    const { rows, rowWords } = this.#format;
+    for (let row = 0; row < rows; row++) {
+      const start = (row * this.#particles.size) / rows;
+      const size = particleCount * rowWords * 4;
+      encoder.copyBufferToBuffer(this.#sorted, start, this.#particles, start, size);
+    }
   }
 
   destroy(): void {

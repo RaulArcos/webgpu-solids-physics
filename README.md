@@ -62,7 +62,7 @@ Give the canvas a size in CSS. Lengths are in metres, Y is up, and the origin is
 
 ### Machines
 
-Give several colliders the same `body` and they move as one, with the weight and balance that their densities add up to. Colliders can be boxes, spheres, tracks with a running `belt`, or an open `bucket`. A `Model` draws your own triangles in their place, and `load` tells you what the material does to a part.
+Give several colliders the same `body` and they move as one, with the weight and balance that their densities add up to. Colliders can be boxes, spheres, tracks with a running `belt`, or an open `bucket`. A `Model` draws your own triangles in their place, and `load` tells you what the material does to a part. Set `body.parked` while nobody uses a machine: it stays where it is and the ground below it can fall asleep, which saves a lot of work. With `body.guided` it goes exactly where you put it in every frame and shoves the ground aside, for machines that are moved by another player.
 
 ```ts
 const body = { position: [0, 1, 0] };
@@ -126,6 +126,18 @@ The grains also feel the colliders of the water. A few options say who feels wha
 
 [`demos/coast`](demos/coast) uses all of it: a beach, a harbour, an excavator that can load a barge, and a ditch that lets the sea in. `npm run build:coast` builds it as a page of its own.
 
+[`demos/lake`](demos/lake) is a lake with a building site next to it, 56 × 34 m, with five machines and three boats to drive. It is small enough to simulate all of it at once, without the moving area that large worlds need. `npm run build:lake` builds it as a page of its own.
+
+Everyone with the same `?room=` in the address is at the same lake, up to 12 people. Each of the vehicles has one driver at a time, and the rest watch. `npm run dev` includes the small WebSocket relay that this needs. To put the lake online:
+
+```sh
+npm run build:relay                                      # one file for the server: dist-relay/lake-relay.mjs
+PORT=5197 ORIGINS=https://example.com node lake-relay.mjs  # there, with Node 20 or newer
+VITE_LAKE_RELAY_URL=wss://relay.example.com npm run build:lake
+```
+
+The relay speaks plain `ws://`, so put it behind something that adds TLS. It listens at `/relay`, also with a folder of the proxy in front, such as `/lake/relay`. It has no accounts: anyone who knows the name of a room can come in. A built page that is opened from `localhost` looks for the relay at port 5197 there. Without one, the lake works for one person.
+
 #### Large worlds
 
 In an `endless` sea with a `seabed`, the land can be much larger than what is simulated. Set the size of the map with `world`. Material moves only in the `detailArea` of the water, which you can put anywhere, and stays as it was left everywhere else.
@@ -164,7 +176,7 @@ const layer = createSolidsLayer({
 - `holds` are rooms that belong to a machine, such as the bed of a truck. What is in them does not become part of the ground.
 - `particleCount` is the number of grains right now. `ground`, `fill` and `emitters` do nothing.
 
-[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with eleven machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader and a road roller. At sea there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a freighter and a 27 m container ship. `npm run build:testzone` builds it as a page of its own.
+[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with twelve machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader and a road roller. At sea there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:testzone` builds it as a page of its own.
 
 This needs a version of webgpu-water-physics with the `extensions` option, and `seabed` for large worlds.
 

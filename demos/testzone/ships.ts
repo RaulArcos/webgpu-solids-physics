@@ -1,6 +1,7 @@
 import { rotateVector, type Model, type Quaternion, type Vec3 } from 'webgpu-solids-physics';
 import type { BoatCollider, BoatModel, BoxCollider } from 'webgpu-water-physics';
 import type { Helm } from '../coast/barge';
+import { installMachinery, type Controls, type MachineryType } from '../coast/machinery';
 import type { Box, Obstacle } from '../excavator/skip';
 import type { Place } from '../island/shapes';
 import { drawBoat, drawHopper, shareBelow, type CabinPlace } from './hull';
@@ -12,28 +13,33 @@ export interface ShipType {
   /** Metres below the water with nothing on board. */
   readonly draught: number;
   readonly berth: Place;
-  /** m/s that the skipper keeps to, and m/s² up to there. */
-  readonly topSpeed: number;
-  readonly acceleration: number;
-  /** Radians per second with the rudder hard over. */
-  readonly turnRate: number;
+  readonly machinery: MachineryType;
   /** Metres that its engine brings the weight aft, so that it lies level at rest. */
   readonly aft: number;
   /** How it looks, or a hopper that things can be loaded into. */
   readonly look:
     | 'hopper'
-    | { readonly model: BoatModel; readonly paint: string; readonly bays?: readonly number[] };
+    | {
+        readonly model: BoatModel;
+        readonly paint: string;
+        readonly bays?: readonly number[];
+        readonly isFrigate?: boolean;
+      };
 }
 
-/** The boats of the water engine's own demos, as large as real ones, and two bigger ships. */
+/** The boats of the water engine's own demos, as large as real ones, and some bigger ships. */
 export const SHIPS = {
   dinghy: {
     size: [5.2, 2.3, 2.3],
     draught: 0.5,
     berth: [4, -44.4],
-    topSpeed: 11,
-    acceleration: 3.2,
-    turnRate: 0.95,
+    machinery: {
+      thrust: 17_000,
+      propellers: 1,
+      propellerRadius: 0.35,
+      rudderArea: 0,
+      keelArea: 0.25,
+    },
     aft: 0.09,
     look: { model: 'dinghy', paint: '#a5402d' },
   },
@@ -41,9 +47,13 @@ export const SHIPS = {
     size: [8.6, 3.4, 3.3],
     draught: 0.8,
     berth: [-7, -45],
-    topSpeed: 9.5,
-    acceleration: 2.4,
-    turnRate: 0.6,
+    machinery: {
+      thrust: 48_000,
+      propellers: 1,
+      propellerRadius: 0.45,
+      rudderArea: 0.9,
+      keelArea: 1.2,
+    },
     aft: 0.17,
     look: { model: 'workboat', paint: '#1f4e6b' },
   },
@@ -51,9 +61,13 @@ export const SHIPS = {
     size: [15, 3.8, 4.8],
     draught: 1.05,
     berth: [0, -57],
-    topSpeed: 8.5,
-    acceleration: 1.6,
-    turnRate: 0.32,
+    machinery: {
+      thrust: 130_000,
+      propellers: 1,
+      propellerRadius: 0.6,
+      rudderArea: 1.8,
+      keelArea: 3,
+    },
     aft: 0.15,
     look: { model: 'freighter', paint: '#2b3a42' },
   },
@@ -61,19 +75,42 @@ export const SHIPS = {
     size: [27, 5, 7.6],
     draught: 1.15,
     berth: [34, -72],
-    topSpeed: 8,
-    acceleration: 1.2,
-    turnRate: 0.17,
+    machinery: {
+      thrust: 160_000,
+      propellers: 2,
+      propellerRadius: 0.75,
+      rudderArea: 4,
+      keelArea: 6,
+    },
     aft: 0.3,
     look: { model: 'freighter', paint: '#27496d', bays: [3, 4, 4, 3, 4, 3, 2] },
+  },
+  // Like the F110 of the Spanish navy, about a quarter as long.
+  frigate: {
+    size: [36, 5, 5.6],
+    draught: 1.1,
+    berth: [-60, -100],
+    machinery: {
+      thrust: 560_000,
+      propellers: 2,
+      propellerRadius: 0.75,
+      rudderArea: 4,
+      keelArea: 6,
+    },
+    aft: 0.3,
+    look: { model: 'freighter', paint: '#7f878d', isFrigate: true },
   },
   hopper: {
     size: [20, 2.1, 6.4],
     draught: 0.5,
     berth: [48, -45.7],
-    topSpeed: 5.5,
-    acceleration: 1,
-    turnRate: 0.22,
+    machinery: {
+      thrust: 130_000,
+      propellers: 1,
+      propellerRadius: 0.65,
+      rudderArea: 2.5,
+      keelArea: 4,
+    },
     aft: 0,
     look: 'hopper',
   },
@@ -82,8 +119,6 @@ export type ShipName = keyof typeof SHIPS;
 
 /** Metres of a hull that the water feels. With all of it, a ship would push the shallow sea ahead of it. */
 const FELT = 0.42;
-/** Metres that the boats lie too deep. */
-const SUNK = 0.15;
 
 /** How thick the sides of a hopper are drawn. */
 const WALL = 0.42;
@@ -100,23 +135,16 @@ const FULLNESS: Readonly<Record<BoatModel, number>> = {
 // All of these are for every kilogram of the ship, so that they suit a dinghy as well as a freighter.
 /** Mooring lines: 1/s² and 1/s, and the same for turning. */
 const LINES = { stiffness: 4, damping: 1.4, turning: 1.2, turnDamping: 1.6 } as const;
-/** 1/s of sliding sideways. A keel, so a ship goes where it points. */
-const KEEL = 1.2;
-/** 1/s that the turn is off, and 1/s to make up for the drag of the water. */
-const RUDDER = 2.6;
-const TURN_DRAG = 0.9;
 /** Of each of the eight places of the hull that can touch the ground. */
 const GROUND = { stiffness: 6.5, damping: 1.5 } as const;
 /** How far a box rides up on its own bow wave, see `BOW_LIFT` of the barge. */
 const BOW_LIFT = 0.16;
-/** The engine makes up for the drag of the water: 1/s that it is too slow, and 1/s² to learn how much. */
-const ENGINE = { response: 1.6, learning: 0.8, most: 2.5 } as const;
 const DEEPLY_AGROUND = 0.3;
 const STEEPEST_GROUND = 0.95;
 /** Seconds per frame up to which forces that depend on an old position have their full strength. */
 const FULL_STRENGTH_FRAME = 1 / 60;
-/** Share of the top speed when going back. */
-const REVERSE = 0.45;
+/** Share of the thrust that is left in reverse. */
+const REVERSE = 0.7;
 const TIE_UP_SECONDS = 1.5;
 const RESPONSE = 0.4;
 const WEIGHING_SECONDS = 2;
@@ -128,6 +156,14 @@ const WATER_DENSITY = 1000;
 const FASTEST = 20;
 /** Seconds without a new pose from the GPU after which it is standing still. */
 const NEWS_SECONDS = 0.4;
+
+/** What a ship floats in, and what it can run aground on. */
+export interface Waters {
+  /** Metres above the floor. */
+  readonly level: number;
+  readonly ground: (x: number, z: number) => number;
+}
+const SEA: Waters = { level: SEA_LEVEL, ground: surface };
 
 /** A ship or boat with an engine. It ties up again where it began when left alone there. */
 export class Ship implements Obstacle {
@@ -141,6 +177,8 @@ export class Ship implements Obstacle {
   readonly #mass: number;
   readonly #inertia: number;
   readonly #start: Vec3;
+  readonly #ground: Waters['ground'];
+  readonly #controls: Controls;
   #velocity: Vec3 = [0, 0, 0];
   #turnRate = 0;
   #last: Vec3;
@@ -149,16 +187,20 @@ export class Ship implements Obstacle {
   #rudder = 0;
   #idle = 0;
   #cargo = 0;
+  /** What the machinery really does. */
+  #pulled: readonly [throttle: number, rudder: number] = [0, 0];
   #sinceNews = 0;
-  /** What the water takes from the engine, in m/s². */
-  #drag = 0;
   #aground: [stern: number, bow: number] = [0, 0];
   #frame = FULL_STRENGTH_FRAME;
 
-  constructor(readonly type: ShipType) {
+  constructor(
+    readonly type: ShipType,
+    waters: Waters = SEA,
+  ) {
+    this.#ground = waters.ground;
     const { size, draught, berth, look } = type;
     const [length, height, width] = size;
-    this.#start = [berth[0], SEA_LEVEL - draught + height / 2, berth[1]];
+    this.#start = [berth[0], waters.level - draught + height / 2, berth[1]];
     const isHopper = look === 'hopper';
     // As heavy as the water that it pushes away at its draught.
     const displaced = isHopper ? draught / height : shareBelow((2 * draught) / height - 1);
@@ -181,12 +223,15 @@ export class Ship implements Obstacle {
       : { ...common, shape: 'boat', model: look.model };
     this.model = {
       body: this.collider,
-      // Water made of particles keeps a little distance, so boats lie deeper than they should.
-      position: [0, isHopper ? 0 : SUNK, 0],
       mesh: isHopper
         ? drawHopper(size, WALL, CABIN)
         : drawBoat({ ...look, size, waterline: (2 * draught) / height - 1 }),
     };
+    this.#controls = installMachinery(this.collider, type.machinery, {
+      reach: [length / 2, width / 2],
+      bottom: -height / 2,
+      waterline: draught - height / 2,
+    });
     this.#mass = density * length * height * width * fullness;
     this.#inertia = (this.#mass * (length ** 2 + width ** 2)) / 12;
     this.#last = this.#start;
@@ -257,7 +302,8 @@ export class Ship implements Obstacle {
     this.#velocity = [0, 0, 0];
     this.#aground = [0, 0];
     this.#turnRate = this.#lastHeading = this.#throttle = this.#rudder = 0;
-    this.#cargo = this.#idle = this.#drag = 0;
+    this.#cargo = this.#idle = 0;
+    this.#pull(0, 0);
     this.moored = true;
   }
 
@@ -267,11 +313,10 @@ export class Ship implements Obstacle {
     const follow = 1 - Math.exp(-elapsed / RESPONSE);
     this.#throttle += (throttle - this.#throttle) * follow;
     this.#rudder += (rudder - this.#rudder) * follow;
-    const pressing = Math.max(weight / GRAVITY, 0);
-    this.#cargo += (pressing - this.#cargo) * (1 - Math.exp(-elapsed / WEIGHING_SECONDS));
+    this.#weigh(weight, elapsed);
     this.#measure(elapsed);
 
-    const { berth, topSpeed, acceleration, turnRate, aft, look } = this.type;
+    const { berth, aft, look } = this.type;
     const { heading } = this;
     const [x, , z] = this.collider.position;
     const isDriven = throttle !== 0 || rudder !== 0;
@@ -288,7 +333,7 @@ export class Ship implements Obstacle {
     const inertia = this.#inertia * (mass / this.#mass);
     const [vx, , vz] = this.#velocity;
     const force: [number, number, number] = [0, 0, 0];
-    let turning: number;
+    let turning = 0;
     const ahead = [Math.cos(heading), -Math.sin(heading)] as const;
     if (this.moored) {
       const stiffness = LINES.stiffness * softness ** 2;
@@ -297,24 +342,12 @@ export class Ship implements Obstacle {
       force[2] = ((berth[1] - z) * stiffness - vz * damping) * mass;
       turning =
         -heading * LINES.turning * softness ** 2 - this.#turnRate * LINES.turnDamping * softness;
+      this.#pull(0, 0);
     } else {
       const isReversing = this.#throttle < 0;
-      const stuck = Math.max(1 - this.#aground[isReversing ? 0 : 1], 0);
-      const wantedSpeed = this.#throttle * topSpeed * (isReversing ? REVERSE : 1);
-      const behind = wantedSpeed - (ahead[0] * vx + ahead[1] * vz);
-      const most = ENGINE.most * acceleration;
-      const isRunning = Math.abs(this.#throttle) > 0.05;
-      const learnt = isRunning && stuck > 0 ? this.#drag + behind * ENGINE.learning * elapsed : 0;
-      this.#drag = clampTo(learnt, most - acceleration);
-      // Without throttle it drifts to a stop by itself.
-      const push = clampTo(behind * ENGINE.response, acceleration) * (isRunning ? 1 : 0);
-      const power = (push + this.#drag) * stuck;
-      const left = [-Math.sin(heading), -Math.cos(heading)] as const;
-      const keel = -(vx * left[0] + vz * left[1]) * KEEL * softness;
-      force[0] = (ahead[0] * power + left[0] * keel) * mass;
-      force[2] = (ahead[1] * power + left[1] * keel) * mass;
-      const wanted = this.#rudder * turnRate;
-      turning = wanted * TURN_DRAG + (wanted - this.#turnRate) * RUDDER * softness;
+      // The skipper eases off once it is aground, but can still get back the way it came.
+      const free = Math.max(1 - this.#aground[isReversing ? 0 : 1], 0);
+      this.#pull(this.#throttle * free * (isReversing ? REVERSE : 1), this.#rudder);
     }
     const torque: [number, number, number] = [0, turning * inertia, 0];
     const sternDown = aft * GRAVITY * this.#mass;
@@ -330,6 +363,32 @@ export class Ship implements Obstacle {
     this.#touchGround(force, torque, softness);
     this.collider.force = force;
     this.collider.torque = torque;
+  }
+
+  /** What someone else needs to know to show it the same way, besides where it is. */
+  get motion(): readonly number[] {
+    return this.#pulled;
+  }
+
+  /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
+  follow([throttle = 0, rudder = 0]: readonly number[], weight: number, elapsed: number): void {
+    if (elapsed <= 0) return;
+    this.moored = false;
+    this.#throttle = throttle;
+    this.#rudder = rudder;
+    this.#pull(throttle, rudder);
+    this.#weigh(weight, elapsed);
+    this.#measure(elapsed);
+  }
+
+  #pull(throttle: number, rudder: number): void {
+    this.#pulled = [throttle, rudder];
+    this.#controls.set(throttle, rudder);
+  }
+
+  #weigh(weight: number, elapsed: number): void {
+    const pressing = Math.max(weight / GRAVITY, 0);
+    this.#cargo += (pressing - this.#cargo) * (1 - Math.exp(-elapsed / WEIGHING_SECONDS));
   }
 
   /** Works out how it moves from its changing pose. */
@@ -375,12 +434,12 @@ export class Ship implements Obstacle {
         const corner: Vec3 = [along * length * reach, this.min[1], side * width * breadth];
         const arm = rotateVector(this.#rotation, corner);
         const [px, pz] = [x + arm[0], z + arm[2]];
-        const depth = Math.min(surface(px, pz) - y - arm[1], 1);
+        const depth = Math.min(this.#ground(px, pz) - y - arm[1], 1);
         if (depth <= 0) continue;
         const end = along < 0 ? 0 : 1;
         this.#aground[end] = Math.max(this.#aground[end], depth / DEEPLY_AGROUND);
-        const slopeX = (surface(px + 0.8, pz) - surface(px - 0.8, pz)) / 1.6;
-        const slopeZ = (surface(px, pz + 0.8) - surface(px, pz - 0.8)) / 1.6;
+        const slopeX = (this.#ground(px + 0.8, pz) - this.#ground(px - 0.8, pz)) / 1.6;
+        const slopeZ = (this.#ground(px, pz + 0.8) - this.#ground(px, pz - 0.8)) / 1.6;
         const isWall = Math.hypot(slopeX, slopeZ) > STEEPEST_GROUND;
         const size = Math.hypot(slopeX, isWall ? 0 : 1, slopeZ);
         const normal: Vec3 = [-slopeX / size, isWall ? 0 : 1 / size, -slopeZ / size];
@@ -402,8 +461,6 @@ export class Ship implements Obstacle {
     }
   }
 }
-
-const clampTo = (value: number, most: number) => Math.min(Math.max(value, -most), most);
 
 function hopperWalls([w, h, d]: Vec3): Box[] {
   const { x, length, from, to } = CABIN;

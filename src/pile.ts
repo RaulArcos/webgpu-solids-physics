@@ -128,6 +128,11 @@ export class Pile {
     return this.#options.maxFill ?? DEFAULT_MAX_FILL;
   }
 
+  /** By index. */
+  get materialNames(): readonly string[] {
+    return this.#names;
+  }
+
   materialIndex(name = this.#options.material ?? 'sand'): number {
     const index = this.#names.indexOf(name);
     if (index === -1) throw new SolidsError('invalid-option', `Unknown material "${name}"`);

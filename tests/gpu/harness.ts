@@ -4,7 +4,7 @@ import type { Vec3 } from '../../src/math/vec3';
 import type { Collider } from '../../src/simulation/collider';
 import { createSimulationConfig, type SimulationOptions } from '../../src/simulation/config';
 import { GranularSimulation, type SolverOptions } from '../../src/simulation/granular-simulation';
-import { particleBytes, ParticleLayout } from '../../src/simulation/layouts';
+import { particleFormat, particleWord } from '../../src/simulation/layouts';
 import {
   resolveMaterial,
   type MaterialName,
@@ -104,11 +104,11 @@ export async function run(simulation: GranularSimulation, seconds: number): Prom
 
 export async function readParticles(simulation: GranularSimulation): Promise<ParticleSnapshot> {
   const { particleCount, particleBuffer, config, packed } = simulation;
-  const stride = particleBytes(packed);
-  const data = await readBuffer(simulation.device, particleBuffer, particleCount * stride);
+  const format = particleFormat(packed);
+  const data = await readBuffer(simulation.device, particleBuffer, particleBuffer.size);
   const words = new Uint32Array(data.buffer);
 
-  const { offsets } = ParticleLayout;
+  const { offsets } = format;
   const { tankOrigin, cellSize, timeStep } = config;
   const snapshot: ParticleSnapshot = {
     positions: [],
@@ -117,16 +117,16 @@ export async function readParticles(simulation: GranularSimulation): Promise<Par
     wetness: [],
   };
   for (let i = 0; i < particleCount; i++) {
-    const start = (i * stride) / 4;
-    const world = (axis: 0 | 1 | 2) => data[start + axis]! * cellSize + tankOrigin[axis];
+    const wordOf = (word: number) => particleWord(format, config.maxParticles, i, word);
+    const world = (axis: 0 | 1 | 2) => data[wordOf(axis)]! * cellSize + tankOrigin[axis];
     snapshot.positions.push([world(0), world(1), world(2)]);
-    const v = start + (packed ? 3 : offsets.velocity / 4);
+    const v = wordOf(offsets.velocity);
     const speed = Math.hypot(data[v]!, data[v + 1]!, data[v + 2]!);
     snapshot.speeds.push((speed * cellSize) / timeStep);
     snapshot.relativeDensity.push(
-      packed ? fromHalf(words[start + 18]! >>> 16) : data[start + offsets.density / 4]!,
+      packed ? fromHalf(words[wordOf(offsets.density)]! >>> 16) : data[wordOf(offsets.density)]!,
     );
-    snapshot.wetness.push(data[start + (packed ? 13 : offsets.wetness / 4)]!);
+    snapshot.wetness.push(data[wordOf(offsets.wetness)]!);
   }
   return snapshot;
 }

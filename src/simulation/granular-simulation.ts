@@ -21,10 +21,11 @@ import {
   MAX_MATERIALS,
   MaterialLayout,
   materialWgsl,
-  PACKED_PARTICLE_WORDS,
   particleBytes,
+  particleFormat,
   ParticleLayout,
   particleWgsl,
+  particleWord,
   SimulationParams,
   storeColliderWgsl,
 } from './layouts';
@@ -404,7 +405,7 @@ export class GranularSimulation {
           materialBuffer,
           activeParticles,
         ],
-        { usesList, usesTile: this.#sortEvery > 0 ? 1 : 0 },
+        { usesList, usesBox: this.#sortEvery > 0 ? 1 : 0 },
       ),
       updateGrid: createStage(
         device,
@@ -614,27 +615,21 @@ export class GranularSimulation {
     // Written directly instead of through StructArray, since there can be millions.
     const { tankOrigin, cellSize } = this.config;
     const speed = this.#toSolverVelocity(velocity);
-    const stride = particleBytes(this.packed) / 4;
-    const floats = new Float32Array(count * stride);
+    const format = particleFormat(this.packed);
+    const at = format.offsets;
+    const wordOf = (particle: number, word: number) => particleWord(format, count, particle, word);
+    const floats = new Float32Array((count * particleBytes(this.packed)) / 4);
     const words = new Uint32Array(floats.buffer);
     const { offsets } = ParticleLayout;
-    const at = this.packed
-      ? { velocity: 3, strain: 6, wetness: 13 }
-      : {
-          velocity: offsets.velocity / 4,
-          strain: offsets.strain / 4,
-          wetness: offsets.wetness / 4,
-        };
     const woken = new Set<number>();
     for (let i = 0; i < count; i++) {
-      const start = i * stride;
       let block = 0;
       let blockStride = 1;
       for (let axis = 0; axis < 3; axis++) {
         const cell = (positions[i * 3 + axis]! - tankOrigin[axis]!) / cellSize;
-        floats[start + axis] = cell;
-        floats[start + at.velocity + axis] = speed[axis]!;
-        floats[start + at.strain + axis] = strain?.[i * 3 + axis] ?? 0;
+        floats[wordOf(i, axis)] = cell;
+        floats[wordOf(i, at.velocity + axis)] = speed[axis]!;
+        floats[wordOf(i, at.strain + axis)] = strain?.[i * 3 + axis] ?? 0;
         const blocks = this.#blockCount[axis]!;
         const last = Math.ceil(this.config.worldSize[axis]! / BLOCK_SIZE) - 1;
         // Where the window is elsewhere, this wakes something else, which does no harm.
@@ -643,20 +638,36 @@ export class GranularSimulation {
         blockStride *= blocks;
       }
       if (woken.size <= MAX_WOKEN_BLOCKS) woken.add(block);
-      floats[start + at.wetness] = typeof wetness === 'number' ? wetness : wetness[i]!;
+      floats[wordOf(i, at.wetness)] = typeof wetness === 'number' ? wetness : wetness[i]!;
       const kind =
         (typeof material === 'number' ? material : material[i]!) | (this.#nextRandom() << 4);
       if (this.packed) {
-        words[start + 18] = ONE_AS_HALF << 16;
+        words[wordOf(i, at.density)] = ONE_AS_HALF << 16;
         // Full bond in the upper half.
-        words[start + PACKED_PARTICLE_WORDS - 1] = kind | (0xffff << 16);
+        words[wordOf(i, 3)] = kind | (0xffff << 16);
       } else {
-        floats[start + offsets.density / 4] = 1;
-        floats[start + offsets.bond / 4] = 1;
-        words[start + offsets.kind / 4] = kind;
+        floats[wordOf(i, at.density)] = 1;
+        floats[wordOf(i, offsets.bond / 4)] = 1;
+        words[wordOf(i, offsets.kind / 4)] = kind;
       }
     }
-    this.device.queue.writeBuffer(this.particleBuffer, this.#particleCount * stride * 4, floats);
+    const { rows, rowWords } = format;
+    for (let row = 0; row < rows; row++) {
+      const start = particleWord(
+        format,
+        this.config.maxParticles,
+        this.#particleCount,
+        row * rowWords,
+      );
+      const first = row * count * rowWords;
+      this.device.queue.writeBuffer(
+        this.particleBuffer,
+        start * 4,
+        floats,
+        first,
+        count * rowWords,
+      );
+    }
     this.#particleCount += count;
     this.#listsAreOld = true;
 
@@ -666,6 +677,39 @@ export class GranularSimulation {
     }
     const delay = new Uint32Array([this.#sleepDelay]);
     for (const block of woken) this.device.queue.writeBuffer(this.#restlessness, block * 4, delay);
+  }
+
+  /** Copies the place and the material of every grain from the GPU. */
+  async readGrains(): Promise<{ positions: Float32Array; materials: Uint8Array }> {
+    const { config, device, particleBuffer, packed } = this;
+    const count = this.#particleCount;
+    const format = particleFormat(packed);
+    // The first row has both.
+    const size = Math.max(count * format.rowWords * 4, 4);
+    const copy = device.createBuffer({
+      label: 'grain copy',
+      size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(particleBuffer, 0, copy, 0, size);
+    device.queue.submit([encoder.finish()]);
+    await copy.mapAsync(GPUMapMode.READ);
+    const floats = new Float32Array(copy.getMappedRange());
+    const words = new Uint32Array(floats.buffer);
+    const positions = new Float32Array(count * 3);
+    const materials = new Uint8Array(count);
+    const kindAt = packed ? 3 : ParticleLayout.offsets.kind / 4;
+    for (let i = 0; i < count; i++) {
+      const start = i * format.rowWords;
+      for (let axis = 0; axis < 3; axis++) {
+        positions[i * 3 + axis] =
+          floats[start + axis]! * config.cellSize + config.tankOrigin[axis]!;
+      }
+      materials[i] = words[start + kindAt]! & 15;
+    }
+    copy.destroy();
+    return { positions, materials };
   }
 
   clear(): void {
@@ -750,7 +794,11 @@ export class GranularSimulation {
 
   /** Uploads the settings and sorts the particles when it is time to. */
   beginFrame(encoder: GPUCommandEncoder, timings?: StageTimings): void {
-    this.#params.set(0, { particleCount: this.#particleCount });
+    this.#params.set(0, {
+      particleCount: this.#particleCount,
+      ownColliders: lastInUse(this.colliders.slots),
+      borrowedColliders: lastInUse(this.#borrowed),
+    });
     const { land } = this;
     land?.prepare(this.#origin);
     if (this.#hasMoved && land && !land.isNew) {
@@ -866,6 +914,10 @@ export class GranularSimulation {
     return scale(velocity, this.config.timeStep / this.config.cellSize);
   }
 }
+
+/** Number of slots up to the last one that holds something. */
+const lastInUse = (slots: readonly unknown[]): number =>
+  slots.findLastIndex((slot) => slot !== null) + 1;
 
 interface CouplingSources {
   readonly base: readonly string[];

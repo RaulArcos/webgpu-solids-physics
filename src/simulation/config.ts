@@ -1,5 +1,6 @@
 import { SolidsError } from '../errors';
 import { length, scale, type Vec3 } from '../math/vec3';
+import { BLOCK_SIZE } from './layouts';
 
 /** Tank dimensions in metres. */
 export interface TankSize {
@@ -42,6 +43,11 @@ const MIN_STEP_HEIGHT = 0.2;
 
 /** Most particles one compute dispatch can cover: 65535 workgroups of 64. */
 const DISPATCH_LIMIT = 65_535 * 64;
+
+/** Most blocks in a grid. Each is a workgroup, and a dispatch can start 65535 of them. */
+const MAX_BLOCKS = 65_500;
+/** How much larger cells get each time that a grid turns out to have too many blocks. */
+const COARSER = 1.005;
 
 const REFERENCE_GRAVITY = 9.81;
 
@@ -99,9 +105,12 @@ export function createSimulationConfig(options: SimulationOptions): SimulationCo
   requirePositive('cells', cellBudget);
 
   const volume = requested.width * requested.height * requested.depth;
-  const cellSize = Math.cbrt(volume / cellBudget);
-  const cells = (size: number) => Math.max(MIN_CELLS, Math.round(size / cellSize));
-  const gridSize: Vec3 = [cells(requested.width), cells(requested.height), cells(requested.depth)];
+  const gridOf = (cell: number): Vec3 => {
+    const cells = (size: number) => Math.max(MIN_CELLS, Math.round(size / cell));
+    return [cells(requested.width), cells(requested.height), cells(requested.depth)];
+  };
+  const cellSize = fitCellSize(Math.cbrt(volume / cellBudget), gridOf);
+  const gridSize = gridOf(cellSize);
   const [width, height, depth] = scale(gridSize, cellSize);
   const tank: TankSize = { width, height, depth };
 
@@ -128,6 +137,16 @@ export function createSimulationConfig(options: SimulationOptions): SimulationCo
     maxFill,
     margin,
   );
+}
+
+/** The size of the smallest cells, from `cellSize` up, whose grid is not too large for the GPU. */
+function fitCellSize(cellSize: number, gridOf: (cellSize: number) => Vec3): number {
+  const [x, y, z] = gridOf(cellSize).map((cells) => Math.ceil(cells / BLOCK_SIZE)) as [
+    number,
+    number,
+    number,
+  ];
+  return x * y * z > MAX_BLOCKS ? fitCellSize(cellSize * COARSER, gridOf) : cellSize;
 }
 
 /** Longest step that keeps a pile of `height` metres from visibly squashing. */

@@ -1,3 +1,4 @@
+import { beltSpeed } from '../excavator/excavator';
 import { clamp01 } from '../island/shapes';
 import {
   rotateVector,
@@ -67,6 +68,9 @@ export abstract class Rover {
   /** Moves the tool and everything that is drawn. */
   protected abstract work(pedals: Pedals, step: number): void;
   protected abstract park(): void;
+  /** Where the tool is, for others. `moveTool` puts it there and moves everything that is drawn. */
+  protected abstract readonly tool: readonly number[];
+  protected abstract moveTool(tool: readonly number[]): void;
   /** The parts that the ground holds back. */
   protected readonly tools: readonly Collider[] = [];
   /** Share of its strength that the engine has left, averaged over a moment. */
@@ -122,6 +126,25 @@ export abstract class Rover {
     });
     this.body.force = [0, 0, 0];
     this.work(pedals, step);
+  }
+
+  /** What someone else needs to know to show it the same way, besides where it is. */
+  get motion(): readonly number[] {
+    return [...this.travelled, ...this.tool];
+  }
+
+  /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
+  follow([left = 0, right = 0, ...tool]: readonly number[], elapsed: number): void {
+    if (elapsed <= 0) return;
+    const speeds = [left, right].map((way, i) => beltSpeed(this.travelled[i]!, way, elapsed));
+    this.belts.forEach((side, i) => {
+      for (const belt of side) belt.belt = speeds[i]!;
+    });
+    this.speed = (speeds[0]! + speeds[1]!) / 2;
+    this.#turning = 0;
+    this.travelled[0] = left;
+    this.travelled[1] = right;
+    this.moveTool(tool);
   }
 
   /** N with which the ground pushes the tools backwards. */

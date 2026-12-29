@@ -11,6 +11,7 @@ import {
   type TrackCollider,
   type Vec3,
 } from 'webgpu-solids-physics';
+import { beltSpeed } from '../excavator/excavator';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import type { Box, Obstacle } from '../excavator/skip';
 import { clamp01, smoothstep } from './shapes';
@@ -227,17 +228,43 @@ export class Truck implements Obstacle {
     this.#placeBed();
     this.body.force = this.#bump();
     this.#rolled += this.speed * step;
+    this.#turnWheels();
+    this.#weigh(step);
+  }
+
+  /** What someone else needs to know to show it the same way, besides where it is. */
+  get motion(): readonly number[] {
+    return [this.tilt, this.#steering, this.#rolled];
+  }
+
+  /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
+  follow([tilt = 0, steering = 0, rolled = 0]: readonly number[], elapsed: number): void {
+    if (elapsed <= 0) return;
+    this.speed = beltSpeed(this.#rolled, rolled, elapsed);
+    for (const belt of this.#belts) belt.belt = this.speed;
+    this.tilt = Math.min(Math.max(tilt, 0), STEEPEST);
+    this.#steering = steering;
+    this.#rolled = rolled;
+    this.#placeBed();
+    this.#turnWheels();
+    this.#weigh(elapsed);
+  }
+
+  #turnWheels(): void {
     const spin = rotationAround([0, 0, 1], (-this.#rolled / 0.5) * (180 / Math.PI));
     const turned = rotationAround([0, 1, 0], this.#steering * 28);
     for (const { model, isFront } of this.#wheels) {
       model.rotation = isFront ? combineRotations(turned, spin) : spin;
     }
+  }
+
+  #weigh(elapsed: number): void {
     const pressing = this.#bed.reduce(
       (sum, { collider }) => sum - (collider.load?.force[1] ?? 0),
       0,
     );
     const weight = pressing / 9.81;
-    this.#load += (Math.max(weight, 0) - this.#load) * (1 - Math.exp(-step / 0.6));
+    this.#load += (Math.max(weight, 0) - this.#load) * (1 - Math.exp(-elapsed / 0.6));
   }
 
   #placeBed(): void {
