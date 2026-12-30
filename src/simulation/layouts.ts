@@ -187,6 +187,7 @@ export const AttachmentLayout = defineStruct('Attachment', {
   /** Cells that the tread stands out, and from one row of it to the next. 0 for a smooth wheel. */
   lugs: 'f32',
   lugGap: 'f32',
+  grip: 'f32',
   /** Speed of the belt around the solid. */
   belt: 'f32',
   /** 1 to keep track of the load. */

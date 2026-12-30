@@ -110,7 +110,8 @@ describe.skipIf(!device)('machines on soil', () => {
       expect(depth).toBeGreaterThan(0.01);
       expect(depth).toBeLessThan(0.13);
       expect(way).toBeGreaterThan(1.2);
-      expect(Math.abs(nose)).toBeLessThan(0.05);
+      // The racing buggy squats as it pulls away.
+      expect(Math.abs(nose)).toBeLessThan(0.08);
     },
   );
 
@@ -197,7 +198,7 @@ describe.skipIf(!device)('machines on soil', () => {
     const [start] = buggy.body.position;
     let nose = 0;
     let time = 0;
-    await play(simulation, buggy, 1, () => {
+    await play(simulation, buggy, 1.5, () => {
       const isMoving = buggy.speed > 0.4;
       if (isMoving) time += FRAME;
       buggy.update({ ...HANDS_OFF, drive: isMoving ? -1 : 0 }, FRAME);
@@ -207,9 +208,9 @@ describe.skipIf(!device)('machines on soil', () => {
     expect(speed).toBeGreaterThan(5);
     expect(nose).toBeLessThan(-0.015);
     expect(nose).toBeGreaterThan(-0.12);
-    // Friction of about 1 is no more than 10 m/s².
-    expect(buggy.body.position[0] - start).toBeGreaterThan(speed ** 2 / 2 / 14);
-    expect(time).toBeLessThan(1);
+    // Tyres with a grip of 1.6 are good for 16 m/s², and the sand adds a little.
+    expect(buggy.body.position[0] - start).toBeGreaterThan(speed ** 2 / 2 / 19);
+    expect(time).toBeLessThan(1.2);
   });
 
   it.each(['buggy', 'truck', 'loader'] as const)(
@@ -273,6 +274,33 @@ describe.skipIf(!device)('machines on soil', () => {
     expect(buggy.heading).toBeGreaterThan(0.6);
     expect(buggy.heading).toBeLessThan(1.8);
     expect(rotateVector(buggy.rotation, [0, 1, 0])[1]).toBeGreaterThan(0.98);
+  });
+
+  it('let a racing buggy hold a long bend at full throttle', async () => {
+    const pad = { width: 120, height: 7.5, depth: 80 };
+    const simulation = createField(
+      'topsoil',
+      undefined,
+      () => ({ height: 3, material: 0 }),
+      pad,
+      0.01,
+    );
+    const racer = new Buggy([-55, 3, 30], RACING_BUGGY);
+    const go = (seconds: number, steer: number) =>
+      play(simulation, racer, seconds, () =>
+        racer.update({ ...HANDS_OFF, drive: 1, steer }, FRAME),
+      );
+    await go(2, 0);
+    expect(racer.speed).toBeGreaterThan(18);
+    await go(1.2, 1);
+    const early = racer.heading;
+    await go(1.2, 1);
+    simulation.destroy();
+    // It goes on turning for as long as the driver wants to, and the tail does not come around.
+    expect(early).toBeGreaterThan(0.4);
+    expect(racer.heading - early).toBeGreaterThan(0.3);
+    expect(racer.heading).toBeLessThan(3);
+    expect(rotateVector(racer.rotation, [0, 1, 0])[1]).toBeGreaterThan(0.95);
   });
 
   it.each(['sand', 'mud'])('pull better on %s with lugs than on smooth tyres', async (soil) => {

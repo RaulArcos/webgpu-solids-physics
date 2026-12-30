@@ -1,8 +1,15 @@
 import { Drivetrain, type Motor } from './drivetrain';
 import { headingOf, Speedometer } from './speedometer';
-import { feltBend, steeringAngles, tightestBend, type Axles, type Motion } from './steering';
+import {
+  feltBend,
+  steadiestTurn,
+  steeringAngles,
+  tightestBend,
+  type Axles,
+  type Motion,
+} from './steering';
 import { beltSpeed } from '../excavator/excavator';
-import { clamp01 } from '../shared/shapes';
+import { clamp01, mix } from '../shared/shapes';
 import {
   rotateVector,
   rotationAround,
@@ -45,6 +52,16 @@ export interface Chassis {
   /** See `SteeringLimits`. */
   readonly grip?: number;
   readonly slip?: number;
+  /**
+   * m/s that the wheels may run ahead of the ground, straight on and with the wheel turned all the way. The engine
+   * eases off beyond that, since tyres that spin do not steer.
+   */
+  readonly wheelspin?: readonly [straight: number, turning: number];
+  /**
+   * N with which the air below its flat floor pulls it down for every (m/s)² ahead, close to the ground. Defaults
+   * to 0.
+   */
+  readonly downforce?: number;
   /** Seconds that the wheels take to follow the driver. */
   readonly steeringSeconds?: number;
   /** Metres from the middle to each belt, and half the length that stands on the ground. */
@@ -167,7 +184,7 @@ export abstract class Rover {
     this.#ground.update(step);
     if (this.#drivetrain) {
       this.#drivetrain.update(pedals.drive, step, {
-        ease: this.#ease,
+        ease: this.#ease * this.#traction(pedals),
         handbrake: pedals.brake,
       });
       this.speed = this.#drivetrain.speed;
@@ -180,7 +197,9 @@ export abstract class Rover {
     if (axles) {
       const wanted = pedals.steer * tightestBend(axles, this.#chassis, pace);
       const feels = this.#drivetrain && this.speed > 0;
-      const held = feels ? feltBend(axles, wanted, this.#motion) : wanted;
+      const held = feels
+        ? feltBend(axles, wanted, this.#motion, pedals.steer, steadiestTurn(this.#chassis, pace))
+        : wanted;
       this.bend += (held - this.bend) * follow;
       this.#turning = this.bend * this.speed;
       this.#steer();
@@ -199,8 +218,22 @@ export abstract class Rover {
       for (const belt of side) belt.belt = Math.abs(speed) < 1e-3 ? 0 : speed;
       this.travelled[i as 0 | 1] += speed * step;
     });
-    this.body.force = [0, 0, 0];
+    this.body.force = this.#suction();
     this.work(pedals, step);
+  }
+
+  /** Share of its strength that the engine has left, so that the wheels do not spin. */
+  #traction({ steer, drive }: Pedals): number {
+    const { wheelspin } = this.#chassis;
+    if (!wheelspin || !this.#drivetrain || drive * this.speed <= 0) return 1;
+    const allowed = mix(...wheelspin, Math.abs(steer));
+    return 1 - clamp01((Math.abs(this.speed) - this.#ground.speed - allowed) / allowed);
+  }
+
+  #suction(): Vec3 {
+    const { downforce = 0 } = this.#chassis;
+    if (downforce === 0 || this.#drivetrain?.isFlying) return [0, 0, 0];
+    return rotateVector(this.rotation, [0, -downforce * this.#motion.ahead ** 2, 0]);
   }
 
   #steer(): void {

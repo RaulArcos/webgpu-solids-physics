@@ -4,6 +4,10 @@ import { clamp01 } from '../shared/shapes';
 
 /** Seconds that it trails behind. */
 const LAG = 0.35;
+/** Metres that it trails behind at most, however fast the subject is. */
+const LEASH = 4;
+/** Metres from which it glides to another subject instead. */
+const JUMP = 25;
 /** Seconds it takes to get behind a truck or a boat, and degrees that it stays beside it. */
 const CHASE_LAG = 0.9;
 const CHASE_ANGLE = 16;
@@ -64,8 +68,11 @@ export class ChaseCamera {
     const camera = this.#camera;
     const share = 1 - Math.exp(-elapsed / LAG);
     const at = camera.target;
+    const gap = Math.hypot(...target.map((value, axis) => value - at[axis]!));
+    const isFast = subject !== null && gap < JUMP;
+    const catchUp = isFast ? Math.max(share, 1 - LEASH / gap) : share;
     camera.target = [0, 1, 2].map(
-      (axis) => at[axis]! + (target[axis]! - at[axis]!) * share,
+      (axis) => at[axis]! + (target[axis]! - at[axis]!) * catchUp,
     ) as unknown as Vec3;
     if (subject) this.#chase(elapsed, subject);
     if (!this.goal) return;

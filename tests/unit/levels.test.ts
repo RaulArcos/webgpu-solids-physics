@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from 'webgpu-solids-physics';
 import { OFFROAD } from '../../demos/offroad/course';
-import { bowl, kicker, landing, Ramps } from '../../demos/offroad/ramps';
+import { bowl, kicker, landing, Ramps, runout } from '../../demos/offroad/ramps';
 import { Boundary } from '../../demos/offroad/boundary';
 import { SHIPS } from '../../demos/vehicles/ships';
 import { findLand, findWater } from '../../demos/offroad/spots';
@@ -9,14 +9,14 @@ import { findLand, findWater } from '../../demos/offroad/spots';
 const FRAME = 1 / 60;
 
 describe.each([['off-road course', OFFROAD]])('the %s', (_, level) => {
-  it('stops a fast boat a few metres behind its edge and does not throw it back', () => {
+  it.each([10, 28])('stops a boat at %i m/s behind its edge and does not throw it back', (fast) => {
     const boundary = new Boundary(level);
     const pose = {
       position: [level.world.width / 2 - 40, 1.7, 0] as Vec3,
       force: [0, 0, 0] as Vec3,
     };
     const boat = { pose, halfLength: 4, halfWidth: 1.5, mass: 5000 };
-    let speed = 10;
+    let speed = fast;
     for (let time = 0; time < 12; time += FRAME) {
       pose.force = [0, 0, 0];
       boundary.hold([boat]);
@@ -58,6 +58,8 @@ describe('ramps', () => {
     expect(up(12) - up(11)).toBeCloseTo(up(10) - up(9));
     expect(landing(9, 1)(0)).toBeCloseTo(1);
     expect(landing(9, 1)(9)).toBeCloseTo(0);
+    expect(runout(16, 2, 0.4)(0)).toBeCloseTo(2);
+    expect(runout(16, 2, 0.4)(16)).toBeCloseTo(0.4);
     expect(bowl(4, 3.5)(-1)).toBe(0);
     expect(bowl(4, 3.5)(9)).toBeCloseTo(bowl(4, 3.5)(3.5));
   });

@@ -14,8 +14,12 @@ export interface ShipType {
   readonly draught: number;
   readonly berth: Place;
   readonly machinery: MachineryType;
+  /** Metres of its draught that the water feels. Less for hulls that are slimmer than a cell of the grid. */
+  readonly felt?: number;
   /** Metres that its engine has its weight behind that of the hull, so that it lies level at rest. */
   readonly aft: number;
+  /** Share of its height that its weight sits below its middle. Racing boats have lead in their keels. */
+  readonly low?: number;
   /** How it looks, or a hopper that things can be loaded into. */
   readonly look:
     | 'hopper'
@@ -25,6 +29,15 @@ export interface ShipType {
         readonly bays?: readonly number[];
         readonly isFrigate?: boolean;
       };
+  /**
+   * For a boat that turns so easily that it needs a good driver, who feels how fast it turns: the most radians per
+   * second and m/s² sideways that they go for, and how much rudder they give for each radian per second that is
+   * missing or too much. They also ease off when it is about to fly or to fall over. Without this, the engine and the
+   * rudder do just what the keys say.
+   */
+  readonly driver?: { readonly turnRate: number; readonly grip: number; readonly gain: number };
+  /** Seconds that the engine and the rudder take to follow. Defaults to 0.4. */
+  readonly response?: number;
   /** Has a cannon on its foredeck, so many metres ahead of its middle and above it. */
   readonly cannon?: readonly [ahead: number, up: number];
 }
@@ -33,29 +46,36 @@ export interface ShipType {
 export const SHIPS = {
   dinghy: {
     size: [5.2, 2.3, 2.3],
-    draught: 0.5,
+    draught: 0.62,
     berth: [4, -44.4],
     machinery: {
-      thrust: 17_000,
+      thrust: 42_000,
       propellers: 1,
       propellerRadius: 0.35,
       rudderArea: 0,
-      keelArea: 0.25,
-      shaftSlope: 0.25,
+      keelArea: 0.8,
+      keels: [-0.3],
+      shaftSlope: 0.15,
+      trimArea: 0.4,
+      bilgeArea: 2,
     },
     aft: 0.09,
+    response: 0.2,
+    driver: { turnRate: 1.1, grip: 8, gain: 0.8 },
     look: { model: 'dinghy', paint: '#a5402d' },
   },
   workboat: {
     size: [8.6, 3.4, 3.3],
-    draught: 0.8,
+    draught: 0.95,
+    low: 0.4,
     berth: [-7, -45],
     machinery: {
-      thrust: 48_000,
+      thrust: 110_000,
       propellers: 1,
       propellerRadius: 0.45,
-      rudderArea: 0.9,
-      keelArea: 1.2,
+      rudderArea: 1.2,
+      keelArea: 2.4,
+      bilgeArea: 5,
       shaftSlope: 0.25,
     },
     aft: 0.17,
@@ -64,14 +84,16 @@ export const SHIPS = {
   // Pumps water out of the sea, and throws it at the beach or into something.
   fireboat: {
     size: [10.4, 3.7, 3.7],
-    draught: 0.85,
+    draught: 1,
+    low: 0.4,
     berth: [-22, -46],
     machinery: {
-      thrust: 78_000,
+      thrust: 170_000,
       propellers: 2,
       propellerRadius: 0.42,
-      rudderArea: 1.2,
-      keelArea: 1.8,
+      rudderArea: 1.6,
+      keelArea: 3.2,
+      bilgeArea: 6,
       shaftSlope: 0.25,
     },
     aft: 0.17,
@@ -83,11 +105,12 @@ export const SHIPS = {
     draught: 1.05,
     berth: [0, -57],
     machinery: {
-      thrust: 130_000,
+      thrust: 220_000,
       propellers: 2,
       propellerRadius: 0.5,
       rudderArea: 1.8,
       keelArea: 3,
+      bilgeArea: 10,
     },
     aft: 0.15,
     look: { model: 'freighter', paint: '#2b3a42' },
@@ -97,7 +120,7 @@ export const SHIPS = {
     draught: 1.15,
     berth: [34, -72],
     machinery: {
-      thrust: 280_000,
+      thrust: 450_000,
       propellers: 3,
       propellerRadius: 0.65,
       rudderArea: 6,
@@ -112,31 +135,40 @@ export const SHIPS = {
     draught: 1.1,
     berth: [-60, -100],
     machinery: {
-      thrust: 560_000,
+      thrust: 900_000,
       propellers: 4,
       propellerRadius: 0.55,
       rudderArea: 4,
       keelArea: 6,
+      bilgeArea: 18,
     },
     aft: 0.3,
     look: { model: 'freighter', paint: '#7f878d', isFrigate: true },
   },
-  // For races: hardly any of it is in the water, and it flies from one wave to the next.
+  // For races: more thrust than three times its weight, and lead in its keels to stay on the water.
   catamaran: {
     size: [9, 2.4, 3.8],
-    draught: 0.42,
+    draught: 0.8,
+    felt: 0.25,
+    low: 0.4,
     berth: [12, -52],
     machinery: {
-      thrust: 52_000,
+      thrust: 180_000,
       propellers: 2,
-      propellerRadius: 0.32,
+      // Small and fast, so that they still push at full speed.
+      propellerRadius: 0.22,
       spread: 0.76,
       rudderArea: 0,
-      keelArea: 1,
-      keels: [-0.5],
-      shaftSlope: 0.06,
+      keelArea: 1.1,
+      keels: [-0.15],
+      shaftSlope: 0.1,
+      trimArea: 0.3,
+      bilgeArea: 0.8,
+      twist: 0.6,
     },
     aft: 0.2,
+    response: 0.12,
+    driver: { turnRate: 1.2, grip: 14, gain: 1.1 },
     look: { model: 'catamaran', paint: '#d9531e' },
   },
   hopper: {
@@ -144,7 +176,7 @@ export const SHIPS = {
     draught: 0.5,
     berth: [48, -45.7],
     machinery: {
-      thrust: 170_000,
+      thrust: 260_000,
       propellers: 2,
       propellerRadius: 0.5,
       rudderArea: 3.5,
@@ -188,6 +220,10 @@ const STEEPEST_GROUND = 0.95;
 const FULL_STRENGTH_FRAME = 1 / 60;
 /** Share of the thrust that is left in reverse. */
 const REVERSE = 0.7;
+/** Rise of the bow and of one side, for each metre, at which a driver starts to ease off, and until they let go. */
+const EASY_NOSE = 0.09;
+const EASY_LEAN = 0.2;
+const WILD = 0.14;
 const TIE_UP_SECONDS = 1.5;
 const RESPONSE = 0.4;
 const WEIGHING_SECONDS = 2;
@@ -196,7 +232,7 @@ const EMPTY = 50;
 const GRAVITY = 9.81;
 const WATER_DENSITY = 1000;
 /** m/s. Anything faster means that it was put somewhere else. */
-const FASTEST = 20;
+const FASTEST = 60;
 /** Seconds without a new pose from the GPU after which it is standing still. */
 const NEWS_SECONDS = 0.4;
 
@@ -240,7 +276,7 @@ export class Ship implements Obstacle {
     waters: Waters,
   ) {
     this.#ground = waters.ground;
-    const { size, draught, berth, look, aft } = type;
+    const { size, draught, berth, look, aft, felt = FELT, low = BALLAST.depth } = type;
     const [length, height, width] = size;
     this.#start = [berth[0], waters.level - draught + height / 2, berth[1]];
     const isHopper = look === 'hopper';
@@ -254,7 +290,7 @@ export class Ship implements Obstacle {
     // The engine sits further aft than the ballast of the hull.
     const ballast: Vec3 = isHopper
       ? [0, -height / 4, 0]
-      : [-BALLAST.aft * length - aft, -BALLAST.depth * height, 0];
+      : [-BALLAST.aft * length - aft, -low * height, 0];
     const common = {
       position: this.#start,
       rotation: [0, 0, 0, 1],
@@ -265,7 +301,7 @@ export class Ship implements Obstacle {
       // carried by the water that its shape pushes away.
       steady: isHopper,
       // There is too little water below the big ones to get out of their way.
-      keelGap: isHopper ? 0 : Math.max(draught - FELT, 0),
+      keelGap: isHopper ? 0 : Math.max(draught - felt, 0),
       ballast,
     } as const;
     this.collider = isHopper
@@ -362,9 +398,10 @@ export class Ship implements Obstacle {
   /** Call every frame. `weight` is what presses down on it, in N. */
   update({ throttle, rudder }: Helm, weight: number, elapsed: number): void {
     if (elapsed <= 0) return;
-    const follow = 1 - Math.exp(-elapsed / RESPONSE);
+    const { response = RESPONSE } = this.type;
+    const follow = 1 - Math.exp(-elapsed / response);
     this.#throttle += (throttle - this.#throttle) * follow;
-    this.#rudder += (rudder - this.#rudder) * follow;
+    this.#rudder += (this.#steer(rudder) - this.#rudder) * follow;
     this.#weigh(weight, elapsed);
     this.#measure(elapsed);
 
@@ -395,7 +432,8 @@ export class Ship implements Obstacle {
         -heading * LINES.turning * softness ** 2 - this.#turnRate * LINES.turnDamping * softness;
       this.#pull(0, 0);
     } else {
-      this.#pull(this.#throttle * (this.#throttle < 0 ? REVERSE : 1), this.#rudder);
+      const share = this.#throttle < 0 ? REVERSE : this.#nerve;
+      this.#pull(this.#throttle * share, this.#rudder);
     }
     const torque: [number, number, number] = [0, turning * inertia, 0];
     this.#touchGround(force, torque, softness);
@@ -405,18 +443,43 @@ export class Ship implements Obstacle {
 
   /** What someone else needs to know to show it the same way, besides where it is. */
   get motion(): readonly number[] {
-    return this.#pulled;
+    return [...this.#pulled, ...(this.cannon?.motion ?? [])];
   }
 
   /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
-  follow([throttle = 0, rudder = 0]: readonly number[], weight: number, elapsed: number): void {
+  follow(
+    [throttle = 0, rudder = 0, ...cannon]: readonly number[],
+    weight: number,
+    elapsed: number,
+  ): void {
     if (elapsed <= 0) return;
+    this.cannon?.follow(cannon);
     this.moored = false;
     this.#throttle = throttle;
     this.#rudder = rudder;
     this.#pull(throttle, rudder);
     this.#weigh(weight, elapsed);
     this.#measure(elapsed);
+  }
+
+  /** Share of the throttle that a driver leaves in, as the bow or one side comes up. */
+  get #nerve(): number {
+    if (!this.type.driver) return 1;
+    const [, nose] = rotateVector(this.#rotation, [1, 0, 0]);
+    const [, side] = rotateVector(this.#rotation, [0, 0, 1]);
+    const tooFar = Math.max((nose - EASY_NOSE) / WILD, (Math.abs(side) - EASY_LEAN) / WILD, 0);
+    return Math.max(1 - tooFar, 0);
+  }
+
+  /** What a driver does with the rudder to turn as much as they want to. */
+  #steer(wanted: number): number {
+    const { driver } = this.type;
+    if (!driver || Math.abs(this.#throttle) < 0.02) return wanted;
+    const { turnRate, grip, gain } = driver;
+    const most = Math.min(turnRate, grip / Math.max(this.speed, 0.1));
+    // Backwards, the same rudder turns it the other way.
+    const missing = (wanted * most - this.#turnRate) * Math.sign(this.#throttle);
+    return Math.min(Math.max((wanted * most) / turnRate + gain * missing, -1), 1);
   }
 
   #pull(throttle: number, rudder: number): void {

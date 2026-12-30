@@ -1,10 +1,13 @@
 import { rotateVector, type Quaternion, type Vec3 } from 'webgpu-solids-physics';
+import type { Place } from '../shared/shapes';
 
 /** Something heavy that the engines let pass through other heavy things. */
 export interface Bulky {
   readonly pose: {
     readonly position: Vec3;
     readonly rotation?: Quaternion;
+    /** Where its weight sits, from its middle along its own axes. */
+    readonly ballast?: Vec3;
     force?: Vec3;
     torque?: Vec3;
   };
@@ -60,10 +63,17 @@ export function keepApart(all: readonly Bulky[]): void {
   });
 }
 
-function shove({ pose }: Bulky, [fx, fz]: [number, number], [px, pz]: [number, number]): void {
+/** Metres from the middle of something to its weight, as it stands. */
+export const weightOf = ({ pose: { ballast, rotation } }: Bulky): Vec3 =>
+  ballast ? rotateVector(rotation ?? [0, 0, 0, 1], ballast) : [0, 0, 0];
+
+/** Pushes something at a place, seen from above, and as high as its weight, so that it does not fall over. */
+export function shove(one: Bulky, [fx, fz]: Place, [px, pz]: Place): void {
+  const { pose } = one;
+  const [, height] = weightOf(one);
   const [x, y, z] = pose.force ?? [0, 0, 0];
   pose.force = [x + fx, y, z + fz];
   const [tx, ty, tz] = pose.torque ?? [0, 0, 0];
   const [ax, az] = [px - pose.position[0], pz - pose.position[2]];
-  pose.torque = [tx, ty + az * fx - ax * fz, tz];
+  pose.torque = [tx + height * fz, ty + az * fx - ax * fz, tz - height * fx];
 }

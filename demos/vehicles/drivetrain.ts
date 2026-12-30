@@ -23,6 +23,8 @@ export interface Motor {
 const GRAVITY = 9.81;
 /** Share of the brakes that the engine is while nobody steps on a pedal. */
 const ENGINE_BRAKE = 0.06;
+/** Share of the way down that the springs have, from which a wheel hangs in the air. */
+const HANGING = 0.9;
 /** m/s below which the brakes hold a machine that nobody drives. */
 const STANDING = 0.4;
 /** Seconds for the pedal to go all the way down. */
@@ -90,6 +92,13 @@ export class Drivetrain {
     return this.#sides[side].wheels?.[axle]?.rise ?? 0;
   }
 
+  /** Whether all of the wheels hang in the air. */
+  get isFlying(): boolean {
+    return this.#sides.every(({ suspension, wheels = [] }) =>
+      wheels.every(({ rise }) => suspension && rise < -HANGING * suspension.droop),
+    );
+  }
+
   /** Call every frame. `drive` is from -1 to 1. */
   update(drive: number, elapsed: number, { ease = 1, handbrake = 0 }: DriveOptions = {}): void {
     this.#sides.forEach(({ size, wheels = [] }, side) => {
@@ -106,7 +115,9 @@ export class Drivetrain {
     const push = isBraking || isIdle ? 0 : this.#pedal * force * ease * (1 - handbrake);
     let hold = 0;
     if (isBraking) hold = Math.abs(drive);
-    else if (isIdle) hold = Math.abs(speed) < STANDING ? 1 : ENGINE_BRAKE;
+    else if (isIdle && Math.abs(speed) < STANDING) hold = 1;
+    // With the clutch in during a jump, or the wheels would pull the nose down as they slow down.
+    else if (isIdle) hold = this.isFlying ? 0 : ENGINE_BRAKE;
     for (const side of this.#sides) {
       side.engine = {
         force: drives.map((share) => (push * share) / 2),

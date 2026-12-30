@@ -1,6 +1,8 @@
 import { readdirSync } from 'node:fs';
+import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import { attachRelay } from './demos/offroad/online/relay.ts';
 
 const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 
@@ -9,9 +11,18 @@ const pages = readdirSync(path('./demos'), { recursive: true, encoding: 'utf8' }
   .filter((file) => file.endsWith('index.html'))
   .map((file) => path(`./demos/${file}`));
 
+/** Lets people meet on the dev server, without starting anything else. */
+const relay: Plugin = {
+  name: 'relay',
+  configureServer: ({ httpServer }) => {
+    if (httpServer) attachRelay(httpServer as Server);
+  },
+};
+
 export default defineConfig({
   root: path('./demos'),
   base: './',
+  plugins: [relay],
   resolve: {
     // Demos import the package by name, exactly as a consumer would.
     alias: [

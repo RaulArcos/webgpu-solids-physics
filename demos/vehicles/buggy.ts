@@ -23,9 +23,13 @@ export interface BuggyType {
     | 'grip'
     | 'slip'
     | 'steeringSeconds'
+    | 'wheelspin'
+    | 'downforce'
   >;
   readonly motor: Omit<Motor, 'topSpeed' | 'reverseSpeed'>;
   readonly tyre: TyreType;
+  /** See `TrackCollider`. */
+  readonly grip: number;
   /** From the middle to the wheels: to the side, and ahead or behind. */
   readonly offset: number;
   readonly axle: number;
@@ -45,24 +49,25 @@ export interface BuggyType {
 /** Its engine is stronger than what loose ground can hold. */
 export const DUNE_BUGGY: BuggyType = {
   chassis: {
-    topSpeed: 20,
-    reverseSpeed: 5,
-    acceleration: 7,
-    turnRate: 3.2,
-    curvature: 0.36,
-    grip: 11,
-    slip: 0.16,
+    topSpeed: 30,
+    reverseSpeed: 8,
+    acceleration: 12,
+    turnRate: 4.5,
+    curvature: 0.42,
+    grip: 13.5,
+    slip: 0.1,
+    wheelspin: [4, 1.5],
     // A light rack that a flick of the wrist turns.
     steeringSeconds: 0.07,
   },
   motor: {
     // Most of it at the back, so that the throttle helps to turn.
-    drives: [0.7, 0.3],
-    force: 9500,
-    brakes: 13_000,
+    drives: [0.6, 0.4],
+    force: 15_000,
+    brakes: 18_000,
     // Only at the back, to bring the tail around.
     handbrake: [4_500, 0],
-    power: 95_000,
+    power: 260_000,
   },
   tyre: {
     radius: 0.46,
@@ -73,6 +78,7 @@ export const DUNE_BUGGY: BuggyType = {
     rim: ['#b9bcc0', 0.6],
     bolts: 12,
   },
+  grip: 1.6,
   offset: 0.92,
   axle: 1.3,
   wheelDensity: 240,
@@ -104,7 +110,7 @@ export class Buggy extends Rover {
   }[];
 
   constructor(position: Vec3, type: BuggyType = DUNE_BUGGY) {
-    const { chassis, motor, tyre, offset, axle, wheelDensity, frame, springs } = type;
+    const { chassis, motor, tyre, grip, offset, axle, wheelDensity, frame, springs } = type;
     const { topSpeed, reverseSpeed } = chassis;
     const axles = [-axle, axle] as const;
     super(position, {
@@ -127,6 +133,7 @@ export class Buggy extends Rover {
       ),
       axles,
       lugs: lugsOf(tyre),
+      grip,
     });
     const middle = this.box(frame.position, frame.size, frame.density);
     const suspension = springsFor([wheels(-1), wheels(1), middle], axles, springs);

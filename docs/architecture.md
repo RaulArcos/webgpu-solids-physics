@@ -147,8 +147,8 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
 - Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
 - The water feels a barge as a plain box, which would dig its bow in at speed. The slope below the bow of a real one is a tilted fin, `bowArea` in `demos/coast/machinery.ts`. It only lifts when water runs against it.
-- Ships are driven only by the propellers, rudders and keels of the water engine, see `demos/coast/machinery.ts`. No code sets their speed or turn. In a sea of 1.7 m, waves run at about 4 m/s, and a wide hull like the container ship cannot get past its own bow wave. More thrust does not change that.
-- All vessels together may have 64 propellers and fins.
+- Ships are driven only by the propellers, rudders and keels of the water engine, see `demos/coast/machinery.ts`. No code sets their speed or turn. What keeps them on the water in a hard turn is weight: a deep draught, `low` ballast, and bilge keels that have to push water up and down before the boat can roll or jump. In a sea of 1.7 m, waves run at about 4 m/s, and a wide hull like the container ship cannot get past its own bow wave. More thrust does not change that.
+- All vessels together may have 96 propellers and fins.
 - Loose colliders and bodies pass through each other. The excavator checks its own arm against the skip.
 - Moving an arm does not push the machine back, only what the arm touches does.
 - Whatever is not a track sinks in too far under a heavy load, because the solver's ground is softer than real ground. `firmness` helps, but costs steps.
@@ -164,3 +164,15 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 ## Levels
 
 `demos/offroad/stage.ts` shows a `Level`: the ground, the soils, the places and what is parked where. `course.ts` next to it is the off-road course. A new one needs no more than such a file and a page that opens it. Its wooden ramps (`ramps.ts`) are part of the ground, with a mesh of the same shape on top, so nothing can go below them.
+
+## Playing with others
+
+Every browser simulates the water and soil around its own vehicle. That is far too much to send, so only the vehicles are shared, in `demos/offroad/online` and `demos/offroad/crew.ts`:
+
+- Each vehicle has one owner: its driver, or whoever has been in the room longest if nobody drives it. The owner simulates it without any delay and sends where it is. For everyone else it is `guided`, or a solid without density if it is a boat, and it pushes their own soil and water.
+- `relay.ts` decides who has which seat and who owns what, and passes on only the poses of owners. It never simulates anything.
+- `track.ts` shows the others a moment in the past, as short as the connection allows. It fits a line through the poses around that moment, and glides over what it could not foresee.
+- A ship that somebody adds is put there for the others with the first pose of it.
+- After "Start again" the `era` goes up, so poses from before are dropped.
+
+So splashes and grains differ between people, and what was dug before somebody came in is not there for them.

@@ -300,6 +300,7 @@ export class BodySet {
       friction: friction === undefined ? 0 : Math.max(friction, NO_FRICTION),
       lugs: lugs.height / cellSize,
       lugGap: lugs.gap / cellSize,
+      grip: (wanted.shape === 'track' && wanted.grip) || 1,
       belt: (belt * timeStep) / cellSize,
       measured: (body && !body.parked) || measureLoad ? 1 : 0,
       digs: Math.min(Math.max(digs, 0), 1),

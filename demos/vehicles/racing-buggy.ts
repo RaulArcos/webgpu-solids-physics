@@ -2,24 +2,26 @@ import type { Mesh, Vec3 } from 'webgpu-solids-physics';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import type { BuggyType } from './buggy';
 
-/** For desert races: wider and lower than the one for the dunes, with more than twice the power. */
+/** For desert races: wider and lower than the one for the dunes, with three times the power, tyres that stick and a floor that sucks it down. */
 export const RACING_BUGGY: BuggyType = {
   chassis: {
-    topSpeed: 32,
-    reverseSpeed: 6,
-    acceleration: 11,
-    turnRate: 3.2,
-    curvature: 0.32,
-    grip: 13,
-    slip: 0.15,
+    topSpeed: 46,
+    reverseSpeed: 10,
+    acceleration: 20,
+    turnRate: 4.5,
+    curvature: 0.4,
+    grip: 20,
+    slip: 0.08,
+    wheelspin: [4, 1.5],
+    downforce: 12,
     steeringSeconds: 0.07,
   },
   motor: {
     drives: [0.6, 0.4],
-    force: 16_500,
-    brakes: 19_000,
+    force: 30_000,
+    brakes: 32_000,
     handbrake: [6_500, 0],
-    power: 230_000,
+    power: 750_000,
   },
   tyre: {
     radius: 0.5,
@@ -30,6 +32,7 @@ export const RACING_BUGGY: BuggyType = {
     rim: ['#2b2e31', 0.6],
     bolts: 16,
   },
+  grip: 1.7,
   offset: 1.06,
   axle: 1.5,
   wheelDensity: 200,

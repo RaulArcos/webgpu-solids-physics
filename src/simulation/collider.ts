@@ -75,6 +75,8 @@ export interface TrackCollider extends ColliderBase {
    * the soil between them, so they hold better the deeper they are in, and throw more of it. With `axles`.
    */
   readonly lugs?: Lugs;
+  /** How many times as well as plain rubber the tread holds, on any ground. Defaults to 1. With `suspension`. */
+  readonly grip?: number;
   /** Radians that the wheels on each of the `axles` are turned to the left. Defaults to 0. */
   steering?: readonly number[];
   /**

@@ -3,21 +3,21 @@ import type { Swell } from 'webgpu-water-physics';
 import { MeshBuilder } from '../excavator/mesh-builder';
 import type { Place } from '../shared/shapes';
 import { drawBuoy, leaning, waveAt } from '../shared/floating';
-import type { Bulky } from '../vehicles/apart';
+import { shove, weightOf, type Bulky } from '../vehicles/apart';
 import type { Level } from './level';
 
-/** Metres from the edge of the world to the line. Bows go a little over it. */
-const INSET = 12;
+/** Metres from the edge of the world to the line. A fast boat needs most of that to stop. */
+const INSET = 22;
 const CORNER = 34;
 /** Metres from one mark to the next. */
 const SPACING = 9;
 /** Metres above the sea from which there are posts instead of buoys. */
 const DRY = 0.15;
 /** 1/s² for each metre beyond the line, and the most of it, in m/s². It gives way like a net. */
-const STIFFNESS = 2.5;
-const STRONGEST = 9;
+const STIFFNESS = 5;
+const STRONGEST = 45;
 /** Share of the push that is left once something goes back, so that it is not thrown out again. */
-const RETURN = 0.15;
+const RETURN = 0.03;
 
 interface Mark {
   readonly model: Model;
@@ -54,7 +54,7 @@ export class Boundary {
     this.models = this.#marks.map(({ model }) => model);
   }
 
-  /** Call every frame, after everything has set its own `force`. */
+  /** Call every frame, after everything has set its own `force` and `torque`. */
   hold(all: readonly Bulky[]): void {
     for (const one of all) {
       const { pose, mass } = one;
@@ -64,8 +64,8 @@ export class Boundary {
       this.#beyond.set(one, distance);
       if (distance <= 0) continue;
       const push = -Math.min(distance * STIFFNESS, STRONGEST) * mass * (isReturning ? RETURN : 1);
-      const [fx, fy, fz] = pose.force ?? [0, 0, 0];
-      pose.force = [fx + outward[0] * push, fy, fz + outward[1] * push];
+      const [aside, , along] = weightOf(one);
+      shove(one, [outward[0] * push, outward[1] * push], [x + aside, z + along]);
     }
   }
 

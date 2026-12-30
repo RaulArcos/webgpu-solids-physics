@@ -84,7 +84,7 @@ Tracks stand on the soil as real ones do: wide ones on firm sand sink in a few c
 const wheels = { ...track, axles: [-1.3, 1.3], steering: [0, 0.4] }; // metres and radians
 ```
 
-Add `lugs: { height: 0.07, gap: 0.22 }` for an off-road tread, which holds much better in mud and loose ground.
+Add `lugs: { height: 0.07, gap: 0.22 }` for an off-road tread, which holds much better in mud and loose ground. `grip` is how much more than bare ground the surface holds, such as 1.6 for soft racing tyres.
 
 With a `suspension` each wheel gets a spring and turns by itself. You then give forces and not a speed, and read back what the wheels do:
 
@@ -193,7 +193,17 @@ const layer = createSolidsLayer({
 - `holds` are rooms that belong to a machine, such as the bed of a truck. What is in them does not become part of the ground.
 - `particleCount` is the number of grains right now. `ground`, `fill` and `emitters` do nothing.
 
-[`demos/offroad`](demos/offroad) is an island of it with a river, a lake and a course to race on: a road, a dirt track over a hill, two fords, jumps, humps, rocks, mud and dunes. Wooden ramps lead over the river, and there is a halfpipe. There are sixteen machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader, a road roller, a dune buggy, which has more power than loose sand can hold, and a racing buggy with twice as much. On the water there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a racing catamaran, a fireboat with a water cannon that pushes it back, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:offroad` builds it as a page of its own.
+[`demos/offroad`](demos/offroad) is an island of it, 420 × 380 m with the sea around it, and a course to race on. A wide inlet, a lake and a river lead boats all the way through. On land there is a road, a dirt track over a hill, two fords, jumps, humps, rocks, mud and dunes. A long wooden ramp leads over the river, and there is a halfpipe. There are sixteen machines to drive. The land has an excavator, a dump truck, a bulldozer, a wheel loader, a road roller, a dune buggy that does 100 km/h, and a racing buggy that does 165 with tyres that stick and a floor that sucks it down. The water has a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a racing catamaran that does 100 km/h, a fireboat with a water cannon that pushes it back, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:offroad` builds it as a page of its own.
+
+"Play with others" gives you a link. Everyone with the same `?room=` in the address is on the same island, up to 12 people. Each vehicle has one driver at a time, and the rest watch. `npm run dev` includes the small WebSocket relay that this needs. To put it online:
+
+```sh
+npm run build:relay                                   # one file for the server: dist-relay/relay.mjs
+PORT=5197 ORIGINS=https://example.com node relay.mjs  # there, with Node 20 or newer
+VITE_RELAY_URL=wss://relay.example.com npm run build:offroad
+```
+
+The relay speaks plain `ws://`, so put it behind something that adds TLS. It listens at `/relay`, also with a folder of the proxy in front, such as `/offroad/relay`. It has no accounts: anyone who knows the name of a room can come in. A built page that is opened from `localhost` looks for the relay at port 5197 there. Without one, everything works for one person.
 
 This needs a version of webgpu-water-physics with the `extensions` option, and `seabed` for large worlds.
 

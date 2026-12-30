@@ -62,6 +62,19 @@ export class WaterCannon {
     this.#aim();
   }
 
+  /** What someone else needs to know to show it the same way. */
+  get motion(): readonly number[] {
+    return [this.#heading, this.#raised, this.#pressure];
+  }
+
+  /** Call every frame instead of `update` while someone else aims it, with their `motion`. */
+  follow([heading = 0, raised = 0, pressure = 0]: readonly number[]): void {
+    this.#heading = heading;
+    this.#raised = Math.min(Math.max(raised, RAISED.min), RAISED.max);
+    this.#pressure = Math.min(Math.max(pressure, 0), 1);
+    this.#aim();
+  }
+
   /** Call every frame, after the ship has set its own forces. */
   update({ turn, raise, spray }: CannonLevers, elapsed: number): void {
     if (elapsed <= 0) return;

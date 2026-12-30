@@ -3,5 +3,6 @@ dist/
 dist-demos/
 dist-coast/
 dist-offroad/
+dist-relay/
 .claude/settings.local.json
 *.log

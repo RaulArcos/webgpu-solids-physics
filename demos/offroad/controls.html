@@ -48,9 +48,14 @@
   </div>
 </details>
 <section class="controls operator">
+  <div class="room">
+    <span role="status" data-room></span>
+    <button type="button" data-online></button>
+  </div>
   <label class="field"
     ><span data-text="drive">Drive</span>
     <select data-setting="machine">
+      <option value="spectator" data-text="spectator"></option>
       <optgroup data-label="onLand">
         <option value="excavator" data-text="excavator"></option>
         <option value="truck" data-text="truck"></option>
@@ -72,6 +77,10 @@
         <option value="frigate" data-text="frigate"></option>
       </optgroup>
     </select>
+  </label>
+  <label class="field" data-for="spectator"
+    ><span data-text="follow">Follow</span>
+    <select data-setting="follow"></select>
   </label>
   <label class="field"
     ><span data-text="add">Add a vehicle</span>

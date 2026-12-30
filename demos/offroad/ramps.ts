@@ -40,6 +40,13 @@ export const kicker = (length: number, height: number) => (along: number) => {
 export const landing = (length: number, height: number) => (along: number) =>
   height * Math.min(Math.max(1 - along / length, 0), 1);
 
+/**
+ * For fast jumps: steep where one comes down, and more and more level until it is `end` metres high. Any edge would
+ * throw a car up again whose springs are all the way in.
+ */
+export const runout = (length: number, height: number, end: number) => (along: number) =>
+  end + (height - end) * Math.min(Math.max(1 - along / length, 0), 1) ** 2;
+
 /** Part of a circle that starts level: how high it is so many metres on, no further than `reach`. */
 export function bowl(radius: number, reach: number) {
   return (out: number) => {

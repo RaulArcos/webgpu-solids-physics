@@ -30,7 +30,7 @@ const GROUND_FRICTION = 0.8;
 const STEP_SLOPE = 0.7;
 const CLIMBS = 0.5;
 // Cells and radians per substep.
-const MAX_BODY_SPEED = 0.4;
+const MAX_BODY_SPEED = 0.7;
 const MAX_BODY_SPIN = 0.05;
 // How far from its origin a body touches the ground, in metres.
 const BODY_REACH = 2.5;

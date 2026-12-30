@@ -26,6 +26,15 @@ export interface MachineryType {
   readonly shaftSlope?: number;
   /** m² of the slope below the bow of a barge, on which it rides up on the water ahead. */
   readonly bowArea?: number;
+  /** m² of the flaps under the stern of a fast boat. The faster it goes, the more they press its bow down. */
+  readonly trimArea?: number;
+  /**
+   * m² of the two bilge keels: flat plates along the lower edges of the hull. They have to push water up and down when
+   * the boat rolls or jumps, which calms it.
+   */
+  readonly bilgeArea?: number;
+  /** Share of the thrust that moves from the propellers on the inside of a bend to those on the outside. */
+  readonly twist?: number;
 }
 
 /** Where they go on a hull, in metres. */
@@ -78,8 +87,12 @@ const PLACES = {
 } as const satisfies Record<MachineryType['propellers'], readonly (readonly [number, number])[]>;
 /** Share of the thrust with which they turn a ship that is not under way. */
 const TURNING_POWER = 0.4;
-/** Radians between the slope below a bow and the water. */
+/** Radians between the slope below a bow and the water, and the same for the flaps under a stern. */
 const BOW_SLOPE = 0.35;
+const TRIM_SLOPE = 0.03;
+/** Where the bilge keels are, as shares of half the width and of half the length ahead of the middle. */
+const BILGE_SPREAD = 0.7;
+const BILGE_PLACE = -0.2;
 /** The keel is two plates this far from the middle, so that it also resists a spin. */
 const KEEL_ENDS = [-0.35, 0.45] as const;
 /** Boats with an outboard motor have a short one that they turn around. */
@@ -99,7 +112,7 @@ export function installMachinery(
     return [level * Math.cos(angle), Math.sin(shaftSlope), level * Math.sin(angle)];
   };
   const isOutboard = rudderArea === 0;
-  const { propellers: count, spread = 0.45 } = type;
+  const { propellers: count, spread = 0.45, trimArea = 0, bilgeArea = 0, twist = 0 } = type;
   const places = PLACES[count].map(
     ([side, ahead]) => [count === 2 ? side * spread : side, ahead] as const,
   );
@@ -128,13 +141,23 @@ export function installMachinery(
     normal: [-Math.sin(BOW_SLOPE), Math.cos(BOW_SLOPE), 0],
     area: bowArea / 2,
   }));
-  ship.fins = [...keels, ...rudders, ...bows];
+  const flaps = (trimArea > 0 ? [-spread, spread] : []).map((side): Fin => ({
+    position: [-STERN * length, bottom, side * width],
+    normal: [-Math.sin(TRIM_SLOPE), Math.cos(TRIM_SLOPE), 0],
+    area: trimArea / 2,
+  }));
+  const bilges = (bilgeArea > 0 ? [-BILGE_SPREAD, BILGE_SPREAD] : []).map((side): Fin => ({
+    position: [BILGE_PLACE * length, bottom, side * width],
+    normal: [0, 1, 0],
+    area: bilgeArea / 2,
+  }));
+  ship.fins = [...keels, ...rudders, ...bows, ...flaps, ...bilges];
 
   return {
     set(power, side) {
       const angle = side * LARGEST_ANGLE;
       const [c, s] = [Math.cos(angle), Math.sin(angle)];
-      const spare = TURNING_POWER * Math.max(1 - Math.abs(power) / TURNING_POWER, 0);
+      const spare = Math.max(TURNING_POWER - Math.abs(power), twist * Math.abs(power));
       for (const propeller of propellers) {
         const share = power + side * spare * Math.sign(propeller.position[2]);
         propeller.thrust = (share * type.thrust) / propellers.length;

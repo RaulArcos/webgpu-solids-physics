@@ -1,7 +1,7 @@
 import { rotateVector, type Body, type Vec3 } from 'webgpu-solids-physics';
 
 /** m/s. Anything faster means that it was put somewhere else. */
-const FASTEST = 30;
+const FASTEST = 90;
 /** Seconds over which the speed is averaged, as poses come back from the GPU unevenly. */
 const SPEED_SECONDS = 0.08;
 /** Seconds without a new pose after which it is standing still. */

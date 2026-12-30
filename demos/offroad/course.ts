@@ -12,11 +12,11 @@ import {
 } from '../shared/shapes';
 import { Lap } from './lap';
 import type { Level } from './level';
-import { bowl, kicker, landing, Ramps } from './ramps';
+import { bowl, kicker, landing, Ramps, runout } from './ramps';
 import { LAND_SOILS } from './soils';
 
 /** Metres of all of it. Around the island there is sea for ships of any size. */
-const WORLD = { width: 304, depth: 274 } as const;
+const WORLD = { width: 420, depth: 380 } as const;
 const HEIGHT = 9.5;
 const SEA_LEVEL = 1.7;
 const DEPTH = 1.6;
@@ -144,13 +144,16 @@ const COURSE_REACH = 26;
 const track = new Near(LOOP, COURSE_REACH);
 const road = new Near(ROAD, COURSE_REACH);
 
-/** An arm of the sea in the west that ends in a lake, and the river from there to the sea in the south. */
+/**
+ * An arm of the sea in the west that ends in a lake, and the river from there to the sea in the south: wide enough
+ * to race a boat all the way through the island.
+ */
 /** Further away, their banks are higher than any hill. */
 const BANK_REACH = 45;
 const inlet = new Near(
   curve(
     [
-      [-160, -57, 0],
+      [-215, -66, 0],
       [-96, -45, 0],
       [-69, -36, 0],
       [-48, -28, 0],
@@ -170,15 +173,15 @@ const river = new Near(
       [27, 42, 0],
       [31, 67, 0],
       [38, 90, 0],
-      [44, 145, 0],
+      [52, 195, 0],
     ],
     false,
   ),
   BANK_REACH,
 );
-const LAKE = { x: -28, z: -16, radius: 14 } as const;
+const LAKE = { x: -27, z: -15, radius: 23 } as const;
 /** Metres from the middle of an arm to its banks. */
-const ARM = { inlet: 7, river: 6 } as const;
+const ARM = { inlet: 12, river: 10 } as const;
 /** Height of the ground below them. */
 const RIVERBED = 0.12;
 
@@ -236,7 +239,7 @@ const FIELDS: Readonly<Record<string, Field>> = {
   runway: {
     material: 'packed',
     min: [-60, 50.5],
-    max: [9, 57.5],
+    max: [-4, 57.5],
     relief: () => 0,
   },
   stunts: {
@@ -300,8 +303,8 @@ const PIPE_WIDTH = 13;
 const RAMPS = new Ramps(
   [
     // Over the river, and down again on the other side.
-    { min: [8, 51], max: [20.5, 57], rise: kicker(12.5, 2.3) },
-    { min: [36, 50], max: [49.5, 58], rise: landing(13.5, 1.3) },
+    { min: [-4.5, 51], max: [15.5, 57], rise: kicker(20, 2.3) },
+    { min: [41, 49.5], max: [57, 58.5], rise: runout(16, 1.9, 0.42) },
     // The same, but small and over dry ground.
     { min: [22, -51.5], max: [28.5, -46.5], rise: kicker(6.5, 1.2) },
     { min: [36, -52], max: [45, -46], rise: landing(9, 1.1) },
@@ -414,10 +417,10 @@ export const OFFROAD: Level = {
     roller: [51, 36],
   },
   beside: {},
-  berths: { dinghy: [-28, -16], workboat: [0, 108], catamaran: [-26, 110] },
+  berths: { dinghy: [-28, -16], workboat: [0, 108], catamaran: [-26, 126] },
   models: RAMPS.models,
   first: 'buggy',
-  overview: { target: [0, 0], zoom: 0.28 },
+  overview: { target: [0, 0], zoom: 0.25 },
   startLap: () => new Lap(COURSE),
 };
 

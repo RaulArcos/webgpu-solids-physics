@@ -23,6 +23,9 @@ import controls from './controls.html?raw';
 import { bulkOfBarge, bulkOfShip, isOnLand, LandFleet, type LandMachine } from './fleet';
 import { Hulks } from './hulks';
 import type { Lap } from './lap';
+import { Crew, type Vehicles } from './crew';
+import { isRoomName, type State } from './online/protocol';
+import { Room } from './online/room';
 import type { Level } from './level';
 import levers from './levers.html?raw';
 import { Loader, SCOOP } from '../vehicles/loader';
@@ -114,7 +117,7 @@ const HOPPER_MARGIN = 0.7;
 /** The same for boats without a cargo, which can float anywhere in the tank. */
 const TANK_MARGIN = 12;
 /** Metres that the simulated part jumps when another machine is picked, at least. */
-const JUMP = 4;
+const JUMP = 7;
 /** Seconds ships are held after that, until the new water has come to rest. */
 const SETTLING_SECONDS = 0.6;
 
@@ -131,13 +134,54 @@ const areaSelect = find<HTMLSelectElement>('[data-setting="area"]');
 const edgeSelect = find<HTMLSelectElement>('[data-setting="edge"]');
 const waveSlider = find<HTMLInputElement>('[data-setting="waves"]');
 const machineSelect = find<HTMLSelectElement>('[data-setting="machine"]');
+const followSelect = find<HTMLSelectElement>('[data-setting="follow"]');
 const addSelect = find<HTMLSelectElement>('[data-setting="add"]');
 const placeSelect = find<HTMLSelectElement>('[data-setting="place"]');
 const overviewButton = find('[data-overview]');
+const onlineButton = find('[data-online]');
+const resetButton = find('[data-reset]');
 const operator = new Operator(document.querySelectorAll<HTMLElement>('[data-lever]'));
 
+/** What you drive, or what you look at while you just watch. */
 let machine: Machine = 'excavator';
+let isWatching = false;
 let zone: Zone | null = null;
+
+const room = new Room(relayUrl(), {
+  onChange: showRoom,
+  onPoses: (message) => crew.receive(message, performance.now()),
+  onReset: () => {
+    crew.reset();
+    zone?.reset();
+  },
+});
+const crew = new Crew(room);
+/** What to do once the seat of a machine is yours. */
+let boarding: { readonly name: Machine; readonly then: () => void } | null = null;
+
+/** What you get into when you join others, if nobody has it yet. */
+const FAVOURITES: readonly Machine[] = [
+  'buggy',
+  'racer',
+  'catamaran',
+  'dinghy',
+  'truck',
+  'workboat',
+];
+
+function relayUrl(): string {
+  const { hostname, host } = location;
+  // The dev server is a relay as well.
+  if (import.meta.env.DEV) return `ws://${host}`;
+  if (hostname === 'localhost' || hostname === '127.0.0.1') return `ws://${hostname}:5197`;
+  return (import.meta.env.VITE_RELAY_URL as string | undefined) ?? `wss://${host}`;
+}
+
+/** Asks for the seat of a machine, which someone else may have by now. */
+function board(name: Machine, then: () => void = () => undefined): void {
+  boarding = { name, then };
+  room.take(name);
+}
 
 /** Nobody at the helm. */
 const ADRIFT = { throttle: 0, rudder: 0 } as const;
@@ -147,10 +191,43 @@ function setOverview(on: boolean): void {
   if (zone) zone.camera.goal = on ? overview() : { zoom: CLOSE_UP[machine], elevation: 20 };
 }
 
-function setMachine(next: Machine): void {
+function setMachine(next: Machine, watching = false): void {
   machine = next;
-  machineSelect.value = next;
-  showControlsOf(next, isOnLand(next) ? 'land' : 'sea');
+  isWatching = watching;
+  machineSelect.value = watching ? 'spectator' : next;
+  if (watching) showControlsOf('spectator', 'spectator');
+  else showControlsOf(next, isOnLand(next) ? 'land' : 'sea');
+  followSelect.value = next;
+}
+
+/** Who is here, and what is free. */
+function showRoom(): void {
+  const { connection, people, seat } = room;
+  const status = {
+    off: '',
+    connecting: 'connecting',
+    lost: 'lost',
+    full: 'fullRoom',
+    open: 'alone',
+  } as const;
+  const words = status[connection];
+  find('[data-room]').textContent =
+    people > 1 ? `${people} ${text('people')}` : words && text(words);
+  onlineButton.textContent = text(connection === 'off' ? 'online' : 'invite');
+  resetButton.textContent = text(people > 1 ? 'resetAll' : 'reset');
+  for (const option of document.querySelectorAll<HTMLOptionElement>(
+    '[data-setting="machine"] optgroup option, [data-setting="add"] optgroup option',
+  )) {
+    const name = option.value as Machine;
+    option.disabled = room.isTaken(name);
+    option.textContent = option.disabled ? `${text(name)} (${text('taken')})` : text(name);
+  }
+  // One that is still to be added is not there yet.
+  if (!zone || !seat || zone.has(seat)) setMachine(seat ?? machine, seat === null);
+  if (!boarding || boarding.name !== seat) return;
+  const { then } = boarding;
+  boarding = null;
+  then();
 }
 
 /** Those that the level has. */
@@ -201,7 +278,7 @@ const overviewTarget = (): Vec3 => [level.overview.target[0], 0, level.overview.
 /** World position on the surface. */
 const onSurface = ([x, z]: Place): Vec3 => [x, level.surface(x, z), z];
 
-class Zone {
+class Zone implements Vehicles {
   readonly water: Water;
   readonly layer: SolidsLayer;
   readonly land: LandFleet;
@@ -220,6 +297,8 @@ class Zone {
   #waves = -1;
   readonly #lap: Lap | null = level.startLap?.() ?? null;
   #timed: Machine | null = null;
+  /** Those that go where someone else says. */
+  readonly #guided = new Set<Machine>();
 
   static async create({ detail, isHalf, area, isSmooth }: Setup): Promise<Zone> {
     const { seaLevel, surface, lineUp, world, berths } = level;
@@ -359,12 +438,60 @@ class Zone {
     this.#window = window;
     this.camera = new ChaseCamera(water.camera, view);
     water.camera.target = overviewTarget();
+    for (const [name, state] of crew.known) this.#settle(name, state);
     water.onFrame((elapsed) => this.#update(elapsed));
   }
 
   /** What there is to drive. */
   get machines(): readonly Machine[] {
     return [...this.land.names, ...(Object.keys(this.vessels) as SeaMachine[])];
+  }
+
+  has(name: Machine): boolean {
+    return isOnLand(name) || this.vessels[name] !== undefined;
+  }
+
+  summon(name: Machine, state: State): void {
+    if (isOnLand(name)) return;
+    this.#dock(name, [state.position[0], state.position[2]]);
+    this.move(name, state);
+    showMachines(this.machines);
+    showRoom();
+  }
+
+  stateOf(name: Machine): State {
+    const { motion } = isOnLand(name) ? this.land.at(name) : this.#vessel(name);
+    const { position, rotation = [0, 0, 0, 1] } = this.#poseOf(name);
+    return { position, rotation, motion };
+  }
+
+  guide(name: Machine, on: boolean): void {
+    if (on) this.#guided.add(name);
+    else this.#guided.delete(name);
+    // Ships are held in `#moveWindow`, together with those that are too far away.
+    if (isOnLand(name)) this.land.at(name).body.guided = on;
+  }
+
+  move(name: Machine, { position, rotation }: State): void {
+    const pose = this.#poseOf(name);
+    pose.position = position;
+    pose.rotation = rotation;
+  }
+
+  #poseOf(name: Machine) {
+    return isOnLand(name) ? this.land.at(name).body : this.#vessel(name).collider;
+  }
+
+  /** Puts one where others have seen it last, before anything moves. */
+  #settle(name: Machine, state: State): void {
+    if (!this.has(name)) this.summon(name, state);
+    const [x, y, z] = state.position;
+    // Whatever pit it stood in is not there any more.
+    const height = isOnLand(name) ? Math.max(y, level.surface(x, z)) : y;
+    this.move(name, { ...state, position: [x, height, z] });
+    // As if it took a second to get there, so that nothing on it moves fast.
+    if (isOnLand(name)) this.land.at(name).follow(state.motion, 1);
+    else this.#vessel(name).follow(state.motion, 0, 1);
   }
 
   #listBulky(): void {
@@ -395,6 +522,13 @@ class Zone {
     const others = this.#bulky.filter(({ pose }) => pose !== old?.collider);
     const berth = findWater(level, near, sizeOf(name), others);
     if (!berth) return false;
+    this.#dock(name, berth);
+    return true;
+  }
+
+  /** Puts a ship there, in place of the one that there was. */
+  #dock(name: SeaMachine, berth: Place): void {
+    const old = this.vessels[name];
     if (old) this.#scrap(old);
     const vessel = (this.vessels[name] = launch(name, berth));
     const cannon = cannonOf(vessel);
@@ -404,7 +538,6 @@ class Zone {
     this.layer.holds.push(...holdsOf(vessel));
     if (isLoadable(vessel)) this.#loadable.push(vessel);
     this.#listBulky();
-    return true;
   }
 
   #scrap(vessel: Barge | Ship): void {
@@ -465,20 +598,36 @@ class Zone {
   }
 
   #update(elapsed: number): void {
-    const levers = operator.read();
+    const levers = isWatching ? LEVERS_AT_REST : operator.read();
+    // When the frame is due, which is steadier than when it gets here.
+    const now = Number(document.timeline.currentTime ?? performance.now());
+    const motions = crew.lead(this, now);
     if (isPressed(overviewButton) && Object.values(levers).some((pull) => pull !== 0)) {
       setOverview(false);
     }
     const { drive, steer } = levers;
     const driven = isOnLand(machine) ? machine : null;
-    this.land.update(driven, levers, elapsed);
-    this.#parking.update(driven ? [this.land.at(driven).body] : [], elapsed);
+    this.land.update(isWatching ? null : driven, levers, elapsed, motions);
+    const inUse = this.land.names.filter((name) => name === driven || room.isTaken(name));
+    this.#parking.update(
+      inUse.map((name) => this.land.at(name).body),
+      elapsed,
+    );
     this.#moveWindow(elapsed);
-    const sailing = isOnLand(machine) ? null : this.#vessel(machine);
-    for (const vessel of Object.values(this.vessels)) {
+    const sailing = isOnLand(machine) || isWatching ? null : this.#vessel(machine);
+    for (const [name, vessel] of Object.entries(this.vessels) as [SeaMachine, Barge | Ship][]) {
       const helm = vessel === sailing ? { throttle: drive, rudder: steer } : ADRIFT;
       const load = this.layer.loadOn(vessel.collider);
-      vessel.update(helm, -(load?.force[1] ?? 0), elapsed);
+      const weight = -(load?.force[1] ?? 0);
+      const motion = motions[name];
+      if (motion) {
+        vessel.follow(motion, weight, elapsed);
+        const jet = cannonOf(vessel)?.emitter;
+        // There is only water to throw where it is simulated.
+        if (jet && !this.#isInWindow(jet.position)) jet.enabled = false;
+        continue;
+      }
+      vessel.update(helm, weight, elapsed);
       if (!(vessel instanceof Ship)) continue;
       const { swing, boom, bucket } = vessel === sailing ? levers : LEVERS_AT_REST;
       vessel.cannon?.update({ turn: swing, raise: boom, spray: bucket > 0 }, elapsed);
@@ -489,8 +638,15 @@ class Zone {
     this.#hulks.update(driven, elapsed);
     this.#makeWaves();
     this.#timeLap(elapsed);
+    crew.send(this, now);
     this.#moveCamera(elapsed);
     this.#showGauges(elapsed);
+  }
+
+  #isInWindow([x, , z]: Vec3): boolean {
+    const [middleX, middleZ] = this.water.detailCenter ?? [Infinity, Infinity];
+    const { width, depth } = this.#window;
+    return Math.abs(x - middleX) < width / 2 - 2 && Math.abs(z - middleZ) < depth / 2 - 2;
   }
 
   /** A lap counts for the machine that started it. */
@@ -499,7 +655,7 @@ class Zone {
     if (machine !== this.#timed) this.#lap.cancel();
     this.#timed = machine;
     const [x, , z] = this.#active;
-    if (isOnLand(machine)) this.#lap.update([x, z], elapsed);
+    if (isOnLand(machine) && !isWatching) this.#lap.update([x, z], elapsed);
   }
 
   /** Everything is simulated around the machine in use, and stays as it is everywhere else. */
@@ -521,7 +677,9 @@ class Zone {
     const isNear = ([px, , pz]: Vec3, margin: number) =>
       Math.abs(px - x) < width / 2 - margin && Math.abs(pz - z) < depth / 2 - margin;
     const { barge, ...ships } = this.vessels;
-    barge?.hold(isSettling || !isNear(barge.collider.position, BOAT_MARGIN));
+    barge?.hold(
+      this.#guided.has('barge') || isSettling || !isNear(barge.collider.position, BOAT_MARGIN),
+    );
     const { hopper, ...others } = ships as Partial<Record<ShipName, Ship>>;
     const isLoaded = hopper?.isLoaded ?? false;
     if (hopper && isLoaded) {
@@ -529,13 +687,15 @@ class Zone {
       const isOutside =
         Math.abs(hopperX - x) > width / 2 - hopper.reach[0] - HOPPER_MARGIN ||
         Math.abs(hopperZ - z) > depth / 2 - hopper.reach[1] - HOPPER_MARGIN;
-      hopper.hold(isSettling || isOutside);
+      hopper.hold(this.#guided.has('hopper') || isSettling || isOutside);
     }
-    for (const ship of [...Object.values(others), ...(hopper && !isLoaded ? [hopper] : [])]) {
+    const light = { ...others, ...(hopper && !isLoaded && { hopper }) };
+    for (const [name, ship] of Object.entries(light) as [ShipName, Ship][]) {
       const [px, , pz] = ship.collider.position;
       const margin = ship.max[0] + TANK_MARGIN;
       ship.hold(
-        isSettling ||
+        this.#guided.has(name) ||
+          isSettling ||
           Math.abs(px - middleX) > TANK.width / 2 - margin ||
           Math.abs(pz - middleZ) > TANK.depth / 2 - margin,
       );
@@ -602,8 +762,10 @@ function holdOf(solid: object, [length, height, width]: Vec3, above: number): Ho
 
 const start = createStarter(
   () => {
+    room.isPresent = false;
     zone?.destroy();
     zone = null;
+    crew.leave();
   },
   async () => {
     zone = await Zone.create({
@@ -613,15 +775,20 @@ const start = createStarter(
       isSmooth: edgeSelect.value === 'smooth',
     });
     showMachines(zone.machines);
-    setMachine(zone.machines.includes(machine) ? machine : level.first);
+    if (zone.machines.includes(machine)) setMachine(machine, isWatching);
+    else board(level.first);
+    showRoom();
+    room.isPresent = !document.hidden;
     // For trying things in the console.
-    Object.assign(globalThis, { zone, running: zone.water });
+    Object.assign(globalThis, { zone, running: zone.water, room });
   },
 );
 
 machineSelect.addEventListener('change', () => {
-  setMachine(machineSelect.value as Machine);
-  setOverview(false);
+  if (machineSelect.value === 'spectator') {
+    boarding = null;
+    room.take(null);
+  } else board(machineSelect.value as Machine, () => setOverview(false));
   // Or the keys that drive the machine would pick another one.
   machineSelect.blur();
 });
@@ -629,10 +796,21 @@ addSelect.addEventListener('change', () => {
   const name = addSelect.value as Machine;
   addSelect.value = '';
   addSelect.blur();
-  if (!zone?.add(name)) return;
-  showMachines(zone.machines);
-  setMachine(name);
+  const before = isWatching ? null : machine;
+  board(name, () => {
+    if (!zone?.add(name)) {
+      room.take(before);
+      return;
+    }
+    showMachines(zone.machines);
+    setMachine(name);
+    setOverview(false);
+  });
+});
+followSelect.addEventListener('change', () => {
+  setMachine(followSelect.value as Machine, true);
   setOverview(false);
+  followSelect.blur();
 });
 placeSelect.addEventListener('change', () => {
   zone?.bring(placeSelect.value);
@@ -641,8 +819,22 @@ placeSelect.addEventListener('change', () => {
   placeSelect.blur();
 });
 overviewButton.addEventListener('click', () => setOverview(!isPressed(overviewButton)));
-find('[data-reset]').addEventListener('click', () => {
-  zone?.reset();
+resetButton.addEventListener('click', () => room.reset());
+onlineButton.addEventListener('click', () => {
+  if (room.connection === 'off') {
+    const url = new URL(location.href);
+    const name = crypto.randomUUID().slice(0, 8);
+    url.searchParams.set('room', name);
+    history.replaceState(null, '', url);
+    void room.connect(name);
+  }
+  navigator.clipboard.writeText(location.href).then(
+    () => (onlineButton.textContent = text('copied')),
+    () => (onlineButton.textContent = text('notCopied')),
+  );
+});
+document.addEventListener('visibilitychange', () => {
+  if (zone) room.isPresent = !document.hidden;
 });
 connectCamera(canvas, () => zone?.camera);
 
@@ -656,6 +848,14 @@ function showMachines(names: readonly Machine[]): void {
   for (const { group, options } of allMachines) {
     group.replaceChildren(...options.filter(({ value }) => names.includes(value as Machine)));
   }
+  followSelect.replaceChildren(
+    ...names.map((name) => {
+      const option = new Option(text(name), name);
+      option.dataset.text = name;
+      return option;
+    }),
+  );
+  followSelect.value = machine;
 }
 
 /** Leaves only the places of the level in the menu. */
@@ -680,7 +880,9 @@ export async function open(
   fillMenus(level);
   showTexts();
   connectLanguageButton();
+  find('[data-language]').addEventListener('click', showRoom);
   setMachine(level.first);
+  room.take(level.first);
   if (isPhone) find<HTMLDetailsElement>('.panel').open = false;
   const query = new URLSearchParams(location.search);
   const asked = query.get('detail');
@@ -695,5 +897,13 @@ export async function open(
     [detailSelect, amountSelect, areaSelect, edgeSelect],
     () => void start(),
   );
+  const name = query.get('room');
+  if (isRoomName(name)) {
+    // Not in what someone else may be driving already.
+    room.take(null);
+    await room.connect(name);
+    const free = FAVOURITES.find((one) => !room.isTaken(one));
+    if (free) board(free);
+  }
   await start();
 }

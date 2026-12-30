@@ -250,7 +250,7 @@ fn solveContact(slot: u32) {
   let speed = length(along);
   var most = touch.slope * push + touch.hold;
   if (onSpring) {
-    most = min(most, BEST_GRIP * push);
+    most = attachments[touch.part].grip * min(most, BEST_GRIP * push);
   }
   most += select(0.0, touch.bite + touch.grab * push, push > 0.0);
   var drag = touch.drag;
