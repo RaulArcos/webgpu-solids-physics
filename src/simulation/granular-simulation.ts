@@ -30,6 +30,7 @@ import {
   storeColliderWgsl,
 } from './layouts';
 import type { Posed } from './body-set';
+import { Footing, footingWgsl } from './footing';
 import { LivingLand, type HeldBox, type LandOptions, type SeabedPicture } from './living-land';
 import { SHAPE_IDS } from './collider';
 import { toSolverMaterial, type Material } from './material';
@@ -50,6 +51,8 @@ import particlesToGridWgsl from './shaders/particles-to-grid.wgsl?raw';
 import reactionWgsl from './shaders/reaction.wgsl?raw';
 import returnReactionsWgsl from './shaders/return-reactions.wgsl?raw';
 import sleepBlocksWgsl from './shaders/sleep-blocks.wgsl?raw';
+import rollOnWheelsWgsl from './shaders/roll-on-wheels.wgsl?raw';
+import standOnSoilWgsl from './shaders/stand-on-soil.wgsl?raw';
 import takeReactionWgsl from './shaders/take-reaction.wgsl?raw';
 import windowEdgeWgsl from './shaders/window-edge.wgsl?raw';
 import updateGridWgsl from './shaders/update-grid.wgsl?raw';
@@ -208,6 +211,7 @@ export class GranularSimulation {
   readonly land: LivingLand | null;
   /** The settings for after the window has moved. */
   readonly #nextParams: GPUBuffer;
+  readonly #footing: Footing;
   readonly #stages: {
     readonly particlesToGrid: Stage;
     readonly updateGrid: Stage;
@@ -376,6 +380,18 @@ export class GranularSimulation {
             seabed: options.seabed ?? null,
           })
         : null;
+    this.#footing = new Footing(device, config, {
+      params: this.paramsBuffer,
+      particles: this.particleBuffer,
+      grid,
+      ground: this.groundBuffer,
+      materials: this.materialBuffer,
+      bodies: bodyBuffer,
+      attachments,
+      colliders: this.colliderBuffer,
+      packed: this.packed,
+      constants: this.constantsWgsl,
+    });
     if (land) this.#particleCount = maxParticles;
     const usesList = this.#active ? 1 : 0;
     const noList = this.#active ? null : createBuffer('no list', LISTING_BYTES, STORAGE);
@@ -457,7 +473,11 @@ export class GranularSimulation {
           beltWgsl,
           reactionWgsl,
           takeReactionWgsl,
+          materialWgsl,
+          footingWgsl,
           moveBodiesWgsl,
+          rollOnWheelsWgsl,
+          standOnSoilWgsl,
         ],
         [
           paramsBuffer,
@@ -467,6 +487,9 @@ export class GranularSimulation {
           bodyBuffer,
           this.land?.cover ?? groundBuffer,
           groundBuffer,
+          this.#footing.buffer,
+          this.#footing.contacts,
+          materialBuffer,
         ],
       ),
       coupling: shared
@@ -714,6 +737,7 @@ export class GranularSimulation {
 
   clear(): void {
     this.land?.reset();
+    this.#footing.reset();
     this.#surveyIsDue = true;
     if (!this.land) this.#particleCount = 0;
     this.#random = 1;
@@ -824,11 +848,17 @@ export class GranularSimulation {
       this.#hasMoved ||
       (land !== null && (this.#surveyIsDue || sinceSurvey > SURVEY_SECONDS));
     this.#hasMoved = false;
-    if (!this.#sorter || this.#particleCount === 0 || !isDue) return;
+    if (this.#sorter && this.#particleCount > 0 && isDue)
+      this.#sort(encoder, this.#sorter, timings);
+    if (this.colliders.bodies.active) this.#footing.record(encoder, this.#particleCount);
+  }
+
+  #sort(encoder: GPUCommandEncoder, sorter: CellSorter, timings?: StageTimings): void {
+    const { land } = this;
     this.#surveyIsDue = false;
     this.#surveyed = this.#substep;
     land?.survey(encoder);
-    this.#sorter.record(encoder, this.#particleCount, timings?.pass('sort'));
+    sorter.record(encoder, this.#particleCount, timings?.pass('sort'));
     land?.seed(encoder);
     this.#listsAreOld = true;
   }
@@ -870,6 +900,7 @@ export class GranularSimulation {
     for (const buffer of this.#ownBuffers) buffer.destroy();
     this.#sorter?.destroy();
     this.#active?.destroy();
+    this.#footing.destroy();
     this.land?.destroy();
     this.colliders.destroy();
   }

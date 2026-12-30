@@ -4,14 +4,16 @@ import type { BoatCollider, BoxCollider, Fin, Propeller, Vec3 } from 'webgpu-wat
 export interface MachineryType {
   /** N of all propellers together while standing still. */
   readonly thrust: number;
-  /** One in the middle, or one on each side with a rudder behind each. */
-  readonly propellers: 1 | 2;
+  /** Side by side under the stern, with a rudder behind each. */
+  readonly propellers: 1 | 2 | 3 | 4;
   /** Metres. */
   readonly propellerRadius: number;
   /** m² of all rudders together. 0 for an outboard motor, which turns the propeller instead. */
   readonly rudderArea: number;
   /** m² of plates below the hull that keep it from sliding sideways. */
   readonly keelArea: number;
+  /** m² of the slope below the bow of a barge, on which it rides up on the water ahead. */
+  readonly bowArea?: number;
 }
 
 /** Where they go on a hull, in metres. */
@@ -25,7 +27,10 @@ export interface HullPlace {
 
 /** The engine and the rudder of one ship. */
 export interface Controls {
-  /** `power` is a share of the thrust, negative in reverse. `rudder` goes from -1, right, to 1, left. */
+  /**
+   * `power` is a share of the thrust, negative in reverse. `rudder` goes from -1, right, to 1, left. With
+   * little power, propellers on both sides work against each other to turn the ship on the spot.
+   */
   set(power: number, rudder: number): void;
 }
 
@@ -37,8 +42,32 @@ const STERN = 0.88;
 const COVER = 0.25;
 /** Radii from a propeller to the rudder behind it. */
 const RUDDER_GAP = 1.4;
-/** Share of half the width between the middle and a propeller on the side. */
-const APART = 0.45;
+/**
+ * Where each propeller is, for every number of them: beside the middle as a share of half the width,
+ * and radii ahead of the stern. The outer ones of many are further ahead, where the hull is wider.
+ */
+const PLACES = {
+  1: [[0, 0]],
+  2: [
+    [-0.45, 0],
+    [0.45, 0],
+  ],
+  3: [
+    [-0.55, 2.5],
+    [0, 0],
+    [0.55, 2.5],
+  ],
+  4: [
+    [-0.64, 3],
+    [-0.23, 0],
+    [0.23, 0],
+    [0.64, 3],
+  ],
+} as const satisfies Record<MachineryType['propellers'], readonly (readonly [number, number])[]>;
+/** Share of the thrust with which they turn a ship that is not under way. */
+const TURNING_POWER = 0.4;
+/** Radians between the slope below a bow and the water. */
+const BOW_SLOPE = 0.35;
 /** The keel is two plates this far from the middle, so that it also resists a spin. */
 const KEEL_ENDS = [-0.35, 0.45] as const;
 const SIDEWAYS: Vec3 = [0, 0, 1];
@@ -49,21 +78,21 @@ export function installMachinery(
   type: MachineryType,
   { reach: [length, width], bottom, waterline }: HullPlace,
 ): Controls {
-  const { propellerRadius: radius, rudderArea, keelArea } = type;
+  const { propellerRadius: radius, rudderArea, keelArea, bowArea = 0 } = type;
   const isOutboard = rudderArea === 0;
-  const sides = type.propellers === 1 ? [0] : [-APART * width, APART * width];
+  const places = PLACES[type.propellers];
   const depth = Math.min(bottom, waterline - radius - COVER);
-  const propellers = sides.map((side): Propeller => ({
-    position: [-STERN * length, depth, side],
+  const propellers = places.map(([side, ahead]): Propeller => ({
+    position: [-STERN * length + ahead * radius, depth, side * width],
     radius,
     thrust: 0,
     direction: [1, 0, 0],
     mount: isOutboard ? 'outboard' : 'shaft',
   }));
-  const rudders = (isOutboard ? [] : sides).map((side): Fin => ({
-    position: [-STERN * length - RUDDER_GAP * radius, depth, side],
+  const rudders = (isOutboard ? [] : places).map(([side, ahead]): Fin => ({
+    position: [-STERN * length + (ahead - RUDDER_GAP) * radius, depth, side * width],
     normal: SIDEWAYS,
-    area: rudderArea / sides.length,
+    area: rudderArea / places.length,
   }));
   const keels = KEEL_ENDS.map((along): Fin => ({
     position: [along * length, bottom, 0],
@@ -71,14 +100,21 @@ export function installMachinery(
     area: keelArea / KEEL_ENDS.length,
   }));
   ship.propellers = propellers;
-  ship.fins = [...keels, ...rudders];
+  const bows = (bowArea > 0 ? [-0.5, 0.5] : []).map((side): Fin => ({
+    position: [0.94 * length, (bottom + waterline) / 2, side * width],
+    normal: [-Math.sin(BOW_SLOPE), Math.cos(BOW_SLOPE), 0],
+    area: bowArea / 2,
+  }));
+  ship.fins = [...keels, ...rudders, ...bows];
 
   return {
     set(power, side) {
       const angle = side * LARGEST_ANGLE;
       const [c, s] = [Math.cos(angle), Math.sin(angle)];
+      const spare = TURNING_POWER * Math.max(1 - Math.abs(power) / TURNING_POWER, 0);
       for (const propeller of propellers) {
-        propeller.thrust = (power * type.thrust) / propellers.length;
+        const share = power + side * spare * Math.sign(propeller.position[2]);
+        propeller.thrust = (share * type.thrust) / propellers.length;
         if (isOutboard) propeller.direction = [c, 0, s];
       }
       for (const rudder of rudders) rudder.normal = [-s, 0, c];

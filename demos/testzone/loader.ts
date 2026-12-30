@@ -11,9 +11,11 @@ import {
 } from 'webgpu-solids-physics';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import { clamp01 } from '../island/shapes';
-import { leaning, Rover, type Pedals } from './rover';
+import { springsFor } from './drivetrain';
+import { degrees, leaning, Rover, type Pedals } from './rover';
 
 const WHEEL = { radius: 0.72, width: 0.62, offset: 1.02, axle: 1.45 } as const;
+const AXLES = [-WHEEL.axle, WHEEL.axle] as const;
 /** Room inside: from the hinge to the teeth, depth and width. */
 export const SCOOP: Vec3 = [1.35, 1.05, 2.5];
 const PIVOT = [0.35, 1.95] as const;
@@ -25,6 +27,8 @@ const TILT = { min: 0.12, max: 2.15, speed: 0.85, level: 1.13, parked: 0.4 } as 
 
 /** N that the hydraulics move without effort. */
 const STRONG = 60_000;
+/** N down on the bucket at which a valve lets the arms up, or the front wheels would leave the ground. */
+const MOST_DOWN = 22_000;
 
 /** A loader on four big wheels, with a wide bucket in front that is carried level by itself. */
 export class Loader extends Rover {
@@ -39,11 +43,10 @@ export class Loader extends Rover {
   readonly #wheels: readonly {
     readonly model: Model;
     readonly side: 0 | 1;
-    readonly end: number;
+    readonly axle: number;
   }[];
   #raised: number = ARMS.parked;
   #tilted: number = TILT.parked;
-  #steering = 0;
 
   constructor(position: Vec3) {
     super(position, {
@@ -52,18 +55,28 @@ export class Loader extends Rover {
       acceleration: 2.2,
       turnRate: 0.7,
       curvature: 0.28,
+      axles: { at: AXLES, steers: [true, true], pivot: 0 },
       offset: WHEEL.offset,
       halfLength: WHEEL.axle,
       pull: [15_000, 60_000],
+      motor: {
+        drives: [0.5, 0.5],
+        force: 85_000,
+        brakes: 80_000,
+        power: 130_000,
+        topSpeed: 6,
+        reverseSpeed: 4,
+      },
     });
     const { body } = this;
-    const wheels = (side: number) =>
-      this.belt(
+    const wheels = (side: number): TrackCollider => ({
+      ...this.belt(
         [0, WHEEL.radius, side * WHEEL.offset],
         [2 * (WHEEL.axle + WHEEL.radius), 2 * WHEEL.radius, WHEEL.width],
         720,
-      );
-    this.belts = [[wheels(-1)], [wheels(1)]];
+      ),
+      axles: AXLES,
+    });
     this.bucket = {
       shape: 'bucket',
       body,
@@ -75,18 +88,28 @@ export class Loader extends Rover {
       friction: 0.35,
     };
     this.tools = [this.bucket];
-    this.colliders = [
-      ...this.belts.flat(),
-      // Heavy at the back, or a full bucket would lift its rear wheels.
-      this.box([-1.5, 1.1, 0], [1.7, 0.9, 1.3], 3400),
-      this.bucket,
-    ];
+    // Heavy at the back, or a full bucket would lift its rear wheels.
+    const tractor = this.box([-1.5, 1.1, 0], [1.7, 0.9, 1.3], 3400);
+    // It has no springs, only its large tyres.
+    const hung = { ...this.bucket, position: [3.6, 1, 0] as Vec3 };
+    const suspension = springsFor([wheels(-1), wheels(1), tractor, hung], AXLES, {
+      sag: 0.045,
+      droop: 0.045,
+      bump: 0.09,
+      damping: 0.35,
+      wheelMass: 420,
+    });
+    const left = { ...wheels(-1), suspension };
+    const right = { ...wheels(1), suspension };
+    this.belts = [[left], [right]];
+    this.connect(left, right);
+    this.colliders = [left, right, tractor, this.bucket];
     this.#arms = { mesh: drawArms(), body };
     this.#link = { mesh: drawLink(), body };
     this.#bucketModel = { mesh: drawScoop(), body };
     const wheel = drawWheel();
     this.#wheels = ([0, 1] as const).flatMap((side) =>
-      [-1, 1].map((end) => ({ side, end, model: { mesh: wheel, body } })),
+      AXLES.map((_, axle) => ({ side, axle, model: { mesh: wheel, body } })),
     );
     this.models = [
       { mesh: drawTractor(), body },
@@ -103,26 +126,26 @@ export class Loader extends Rover {
     return Math.max(-(this.bucket.load?.force[1] ?? 0) / 9.81, 0);
   }
 
-  protected work({ lift, tilt, steer }: Pedals, step: number): void {
+  protected work({ lift, tilt }: Pedals, step: number): void {
     const move = (value: number, by: number, { min, max, speed }: typeof ARMS | typeof TILT) =>
       Math.min(Math.max(value + by * speed * step, min), max);
     // The hydraulics give way when the bucket is stuck, or it would lift the machine instead.
     const strain = Math.hypot(...(this.bucket.load?.force ?? [0]));
     const ease = 1 - 0.7 * clamp01((strain - STRONG) / STRONG);
-    this.#raised = move(this.#raised, lift * ease, ARMS);
+    const pressed = Math.max((this.bucket.load?.force[1] ?? 0) / MOST_DOWN - 1, 0);
+    this.#raised = move(this.#raised, lift * ease + Math.min(pressed, 2), ARMS);
     this.#tilted = move(this.#tilted, tilt * ease, TILT);
-    this.#steering += (steer - this.#steering) * (1 - Math.exp(-step / 0.25));
     this.#pose();
   }
 
   protected get tool(): readonly number[] {
-    return [this.#raised, this.#tilted, this.#steering];
+    return [this.#raised, this.#tilted, this.bend];
   }
 
-  protected moveTool([raised = 0, tilted = 0, steering = 0]: readonly number[]): void {
+  protected moveTool([raised = 0, tilted = 0, bend = 0]: readonly number[]): void {
     this.#raised = Math.min(Math.max(raised, ARMS.min), ARMS.max);
     this.#tilted = Math.min(Math.max(tilted, TILT.min), TILT.max);
-    this.#steering = steering;
+    this.bend = bend;
     this.#pose();
   }
 
@@ -149,11 +172,15 @@ export class Loader extends Rover {
     this.#arms.rotation = leaning(this.#raised);
     this.#link.position = [PIVOT[0] + 0.25, PIVOT[1] - 0.5, 0];
     this.#link.rotation = leaning(this.#raised * 0.85 + 0.12);
-    for (const { model, side, end } of this.#wheels) {
-      const rolled = leaning(-this.travelled[side] / WHEEL.radius);
+    for (const { model, side, axle } of this.#wheels) {
+      const rolled = leaning(-this.turnOf(side, axle, WHEEL.radius));
       // All four wheels steer, those at the back the other way.
-      const steered = rotationAround([0, 1, 0], this.#steering * 17 * end);
-      model.position = [end * WHEEL.axle, WHEEL.radius, (side === 0 ? -1 : 1) * WHEEL.offset];
+      const steered = rotationAround([0, 1, 0], degrees(this.angles[side][axle] ?? 0));
+      model.position = [
+        AXLES[axle]!,
+        WHEEL.radius + this.riseOf(side, axle),
+        (side === 0 ? -1 : 1) * WHEEL.offset,
+      ];
       model.rotation = combineRotations(steered, rolled);
     }
   }

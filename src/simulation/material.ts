@@ -2,7 +2,7 @@ import { SolidsError } from '../errors';
 import type { Vec3 } from '../math/vec3';
 import { parseColor } from '../rendering/color';
 import type { SimulationConfig } from './config';
-import { SHEAR_SHARE } from './config';
+import { PARTICLES_PER_CELL, SHEAR_SHARE } from './config';
 
 export type MaterialName = 'sand' | 'dampSand' | 'gravel' | 'dirt' | 'clay' | 'mud' | 'snow';
 
@@ -168,6 +168,8 @@ export function resolveMaterial(material: MaterialName | MaterialOptions): Mater
 }
 
 const WATER_DENSITY = 1000;
+/** m/s² */
+const GRAVITY = 9.81;
 /** Strongest cohesion, as the stretch it stands for. More bends like rubber before it breaks. */
 const MAX_TENSION = 0.4;
 /** Explicit viscosity is unstable above roughly 1/6, in cells² per substep. */
@@ -185,6 +187,21 @@ export interface SolverMaterial {
   readonly variation: number;
   readonly color: Vec3;
   readonly grainSize: number;
+  readonly cohesion: number;
+  readonly dampCohesion: number;
+  readonly slope: number;
+  readonly bearing: Vec3;
+}
+
+/**
+ * How much more than its cohesion and its weight soil can bear, depending on its angle of friction in
+ * degrees: for cohesion, for the weight of the soil beside a wheel, and for that below it. After
+ * Terzaghi, Prandtl and Vesic.
+ */
+export function bearingFactors(friction: number): Vec3 {
+  const angle = (Math.max(friction, 0.1) * Math.PI) / 180;
+  const forDepth = Math.exp(Math.PI * Math.tan(angle)) * Math.tan(Math.PI / 4 + angle / 2) ** 2;
+  return [(forDepth - 1) / Math.tan(angle), forDepth, 2 * (forDepth + 1) * Math.tan(angle)];
 }
 
 /** Converts a material to cells, substeps and particles. */
@@ -203,7 +220,15 @@ export function toSolverMaterial(material: Material, config: SimulationConfig): 
     const pressure = (pascals / material.density) * (timeStep / cellSize) ** 2;
     return Math.min(pressure / tangent / bulk, MAX_TENSION);
   };
+  // From pascals to momentum per substep on a square cell.
+  const perCell = (PARTICLES_PER_CELL * timeStep ** 2) / (WATER_DENSITY * cellSize ** 2);
+  const [forCohesion, forDepth, forWidth] = bearingFactors(material.friction);
+  const weight = material.density * GRAVITY * cellSize;
   return {
+    cohesion: material.cohesion * perCell,
+    dampCohesion: material.dampCohesion * perCell,
+    slope: Math.tan((material.friction * Math.PI) / 180),
+    bearing: [forCohesion, forDepth * weight * perCell, 0.5 * forWidth * weight * perCell],
     density: material.density / WATER_DENSITY,
     frictionSlope,
     tension: tension(material.cohesion),

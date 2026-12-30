@@ -56,12 +56,14 @@
         <option value="bulldozer" data-text="bulldozer"></option>
         <option value="loader" data-text="loader"></option>
         <option value="roller" data-text="roller"></option>
+        <option value="buggy" data-text="buggy"></option>
       </optgroup>
       <optgroup data-label="atSea">
         <option value="barge" data-text="barge"></option>
         <option value="hopper" data-text="hopper"></option>
         <option value="dinghy" data-text="dinghy"></option>
         <option value="workboat" data-text="workboat"></option>
+        <option value="fireboat" data-text="fireboat"></option>
         <option value="freighter" data-text="freighter"></option>
         <option value="container" data-text="container"></option>
         <option value="frigate" data-text="frigate"></option>
@@ -72,8 +74,17 @@
     <p data-for="excavator loader">
       <span data-text="bucket">Bucket</span> <output data-gauge="bucket">0 t</output>
     </p>
-    <p data-for="truck bulldozer loader roller sea">
+    <p data-for="truck bulldozer loader roller buggy sea">
       <span data-text="speed">Speed</span> <output data-gauge="speed"></output>
+    </p>
+    <p data-for="truck bulldozer loader roller buggy">
+      <span data-text="wheels">Wheels</span> <output data-gauge="wheels"></output>
+    </p>
+    <p data-lap data-for="land">
+      <span data-text="lap">Lap</span> <output data-gauge="lap"></output>
+    </p>
+    <p data-lap data-for="land">
+      <span data-text="best">Best lap</span> <output data-gauge="best"></output>
     </p>
     <p data-for="truck excavator loader">
       <span data-text="truckCargo">On the truck</span> <output data-gauge="truckCargo">0 t</output>
@@ -85,17 +96,7 @@
   <!-- levers -->
   <label class="field" data-for="land"
     ><span data-text="goTo">Go to</span>
-    <select data-setting="place">
-      <option value="sand" data-text="sand">Sand</option>
-      <option value="dirt" data-text="dirt">Dirt</option>
-      <option value="gravel" data-text="gravel">Gravel</option>
-      <option value="clay" data-text="clay">Clay</option>
-      <option value="mud" data-text="mud">Mud</option>
-      <option value="snow" data-text="snow">Snow</option>
-      <option value="beach" data-text="beach">Beach</option>
-      <option value="lake" data-text="lake">Lake</option>
-      <option value="quay" data-text="quay">Quay</option>
-    </select>
+    <select data-setting="place"></select>
   </label>
   <div class="choice">
     <button type="button" data-overview aria-pressed="true" data-text="overview">Whole zone</button>

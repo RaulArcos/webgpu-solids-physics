@@ -13,7 +13,7 @@ export type { DetailOptions, PileOptions, SolidsEmitter } from './pile';
 export type { AppearanceOptions } from './rendering/appearance';
 export type { Mesh, Model } from './rendering/model';
 export type { CameraOptions, OrbitCamera } from './rendering/orbit-camera';
-export type { Body, Load } from './simulation/body';
+export { compoundMass, type Body, type CompoundMass, type Load } from './simulation/body';
 export { BUCKET_PROFILE } from './simulation/collider';
 export type {
   BucketCollider,
@@ -22,6 +22,9 @@ export type {
   ContainerCollider,
   SphereCollider,
   TrackCollider,
+  Suspension,
+  Engine,
+  WheelState,
 } from './simulation/collider';
 export type { Quality, TankSize } from './simulation/config';
 export type { Emitter } from './simulation/emitter';

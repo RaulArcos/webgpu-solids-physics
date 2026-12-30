@@ -139,6 +139,13 @@ export const MaterialLayout = defineStruct('Material', {
   variation: 'f32',
   /** 0 stays bent, 1 swings back. */
   springiness: 'f32',
+  /** What wheels feel: momentum per substep and square cell that dry and damp cohesion holds. */
+  cohesion: 'f32',
+  dampCohesion: 'f32',
+  /** Tangent of the angle of friction. */
+  slope: 'f32',
+  /** Load that the soil bears: for its cohesion, for each cell of depth and for each cell of width. */
+  bearing: 'vec3f',
 });
 
 /** The same as in webgpu-water-physics, so both engines can use one buffer. */
@@ -181,6 +188,30 @@ export const AttachmentLayout = defineStruct('Attachment', {
   measured: 'u32',
   /** Above 0 to touch only the firm ground below the loose one. 1 to feel no grains from below. */
   digs: 'f32',
+  /** 1 for wheels and tracks of a machine, which the soil carries as in stand-on-soil.wgsl. */
+  rolls: 'u32',
+  /** Middles of the wheels along the part, in cells, and how many there are. None for a track. */
+  axles: 'vec4f',
+  axleCount: 'u32',
+  /** Radians that each of them is turned to the left. */
+  steering: 'vec4f',
+  /** 1 if the wheels are on springs, see roll-on-wheels.wgsl. All that follows is for each of the axles. */
+  isSprung: 'u32',
+  /** Momentum per substep that a spring gives at rest, more for every cell, and per cell per substep. */
+  springLoad: 'vec4f',
+  springRate: 'vec4f',
+  damping: 'vec4f',
+  /** Cells that a wheel can go down and up. */
+  droop: 'f32',
+  bump: 'f32',
+  /** Mass of a wheel, which also has to be sped up at the rim. */
+  wheelMass: 'f32',
+  /** Momentum per substep at the rim. */
+  drive: 'vec4f',
+  brakes: 'vec4f',
+  /** Speeds from which the engine has less force, and none. */
+  fullSpeed: 'f32',
+  topSpeed: 'f32',
   /** Cells and radians per substep on the way to the new place. */
   moveRate: 'f32',
   turnRate: 'f32',
@@ -189,6 +220,13 @@ export const AttachmentLayout = defineStruct('Attachment', {
   heldRotation: 'vec4f',
   force: 'vec3f',
   torque: 'vec3f',
+  /** Cells that each wheel is above its place at rest, and its speed upwards through the world. */
+  rise: 'vec4f',
+  climb: 'vec4f',
+  /** Speed at the rim, and what the brakes and the springs gave in the last substep. */
+  rim: 'vec4f',
+  held: 'vec4f',
+  sprung: 'vec4f',
 });
 
 export const BodyLayout = defineStruct('Body', {
@@ -211,12 +249,35 @@ export const BodyLayout = defineStruct('Body', {
   lift: 'vec3f',
 });
 
+/** Wheels in a row that a track can stand for. */
+export const MAX_AXLES = 4;
+
+/** A place where a wheel or track touches the soil. */
+export const ContactLayout = defineStruct('Contact', {
+  /** From the centre of mass. */
+  arm: 'vec3f',
+  /** Out of the ground. */
+  normal: 'vec3f',
+  /** Most momentum per substep that the soil can give, or 0 without contact. */
+  limit: 'f32',
+  /** What it gives: out of the ground, and sideways. */
+  drag: 'vec3f',
+  push: 'f32',
+  /** Most that it gives sideways: the part that is cohesion, and for every bit of `push`. */
+  hold: 'f32',
+  slope: 'f32',
+  /** Speed of the wheel or the belt over the ground if it does not slip, backwards. 1 for wheels on springs. */
+  belt: 'vec3f',
+  /** Speed at which it is pushed out of the ground. */
+  rebound: 'f32',
+});
+
 export const MAX_BODIES = 8;
 
-export const MAX_COLLIDERS = 48;
+export const MAX_COLLIDERS = 56;
 
 /** In a tank of water, slots from here on hold copies of the colliders of that engine. */
-export const FIRST_BORROWED = 32;
+export const FIRST_BORROWED = 40;
 /** How many colliders the water engine has. */
 export const MAX_BORROWED = 16;
 

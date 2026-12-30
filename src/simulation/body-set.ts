@@ -3,12 +3,13 @@ import { StructArray } from '../gpu/struct';
 import { angularVelocity, NO_ROTATION, type Quaternion } from '../math/quaternion';
 import { length, scale, subtract, type Vec3 } from '../math/vec3';
 import { compoundMass, type Body, type Load } from './body';
-import { isLoose, type Collider } from './collider';
+import { isLoose, type Collider, type Suspension, type TrackCollider } from './collider';
 import { PARTICLES_PER_CELL, type SimulationConfig } from './config';
 import {
   AttachmentLayout,
   BodyLayout,
   FIRST_BORROWED,
+  MAX_AXLES,
   MAX_BODIES,
   MAX_BORROWED,
   MAX_COLLIDERS,
@@ -17,6 +18,8 @@ import {
 const NONE: Vec3 = [0, 0, 0];
 const ATTACHMENTS_SIZE = AttachmentLayout.size * MAX_COLLIDERS;
 const BODIES_SIZE = BodyLayout.size * MAX_BODIES;
+/** m/s², for how much a weight that a spring carries swings. */
+const GRAVITY = 9.81;
 /** Metres in one frame. A guided body does not travel further than this, it is put down there. */
 const LONGEST_GLIDE = 1;
 
@@ -285,6 +288,7 @@ export class BodySet {
     const { cellSize, timeStep } = this.#config;
     const perStep = elapsed > 0 ? timeStep / elapsed : 0;
     const turn = angularVelocity(attached.rotation, rotation, 1);
+    const axles = wanted.shape === 'track' ? (wanted.axles ?? []).slice(0, MAX_AXLES) : [];
     const values = new StructArray(AttachmentLayout);
     const offset = scale(position, 1 / cellSize);
     values.set(0, {
@@ -295,6 +299,13 @@ export class BodySet {
       belt: (belt * timeStep) / cellSize,
       measured: (body && !body.parked) || measureLoad ? 1 : 0,
       digs: Math.min(Math.max(digs, 0), 1),
+      rolls: wanted.shape === 'track' && body && !body.parked && !body.guided ? 1 : 0,
+      axles: axles.map((x) => x / cellSize),
+      axleCount: axles.length,
+      steering: axles.map((_, i) => (wanted.shape === 'track' && wanted.steering?.[i]) || 0),
+      ...(wanted.shape === 'track' &&
+        wanted.suspension &&
+        this.#springs(wanted, wanted.suspension)),
       moveRate: (length(subtract(position, attached.position)) / cellSize) * perStep,
       turnRate: length(turn) * perStep,
       heldOffset: offset,
@@ -305,6 +316,32 @@ export class BodySet {
     // The GPU keeps track of where the part is by now.
     const bytes = isNew ? size : offsets.heldOffset;
     this.#write(this.attachmentBuffer, index * size, values.data, 0, bytes);
+  }
+
+  #springs(
+    { engine, brakes }: TrackCollider,
+    { load, sag, droop, bump, damping, wheelMass }: Suspension,
+  ) {
+    const { cellSize, timeStep } = this.#config;
+    const particle = this.#particleMass();
+    const toPush = timeStep ** 2 / (particle * cellSize);
+    const rates = load.map((weight) => weight / sag);
+    const critical = load.map((weight, i) => 2 * Math.sqrt((rates[i]! * weight) / GRAVITY));
+    const strongest = Math.max(...(engine?.force ?? [0]).map(Math.abs), 1);
+    const toSpeed = timeStep / cellSize;
+    return {
+      isSprung: 1,
+      springLoad: scaled(load, toPush),
+      springRate: scaled(rates, timeStep ** 2 / particle),
+      damping: scaled(critical, (damping * timeStep) / particle),
+      droop: droop / cellSize,
+      bump: bump / cellSize,
+      wheelMass: wheelMass / particle,
+      drive: scaled(engine?.force ?? [], toPush),
+      brakes: scaled(brakes ?? [], toPush),
+      fullSpeed: ((engine?.power ?? 0) / strongest) * toSpeed,
+      topSpeed: (engine?.topSpeed ?? 0) * toSpeed,
+    };
   }
 
   #applyLoads(data: Float32Array): void {
@@ -320,7 +357,15 @@ export class BodySet {
       };
     };
     this.#attached.forEach((attached, index) => {
-      if (attached) attached.collider.load = loadAt(index);
+      if (!attached) return;
+      const { collider } = attached;
+      collider.load = loadAt(index);
+      if (collider.shape !== 'track' || !collider.suspension) return;
+      const start = (index * size) / 4;
+      collider.wheels = (collider.axles ?? []).slice(0, MAX_AXLES).map((_, i) => ({
+        rise: data[start + offsets.rise / 4 + i]! * cellSize,
+        speed: (data[start + offsets.rim / 4 + i]! * cellSize) / timeStep,
+      }));
     });
     this.#borrowed.forEach((posed, index) => {
       if (posed) this.#borrowedLoads.set(posed, loadAt(FIRST_BORROWED + index));
@@ -359,6 +404,10 @@ export class BodySet {
     return (1000 * this.#config.cellSize ** 3) / PARTICLES_PER_CELL;
   }
 }
+
+/** For up to four axles. */
+const scaled = (values: readonly number[], by: number): number[] =>
+  Array.from({ length: MAX_AXLES }, (_, i) => (values[i] ?? 0) * by);
 
 /** Whether a collider uses anything that plain ones do not have. */
 const isSpecial = ({ body, belt, friction, measureLoad }: Collider): boolean =>

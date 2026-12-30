@@ -65,6 +65,54 @@ export interface TrackCollider extends ColliderBase {
   readonly shape: 'track';
   /** Full size on each axis. The ends are half circles as high as the track. */
   readonly size: Vec3;
+  /**
+   * For a row of wheels as high as the track instead: where their middles are along x, in metres from
+   * the middle. At most 4. As part of a `body`, they only stand on the ground there.
+   */
+  readonly axles?: readonly number[];
+  /** Radians that the wheels on each of the `axles` are turned to the left. Defaults to 0. */
+  steering?: readonly number[];
+  /**
+   * Puts every wheel on a spring of its own. The wheels then turn freely instead of running at the speed
+   * of `belt`: `engine` and `brakes` act on them, and so does the ground. Needs `axles` and a `body`.
+   */
+  readonly suspension?: Suspension;
+  engine?: Engine;
+  /** N at the rim that the brakes hold each wheel with, at most. Defaults to 0. */
+  brakes?: readonly number[];
+  /** Filled in by the simulation, a few frames late. One for each of the `axles`, with `suspension`. */
+  wheels?: readonly WheelState[];
+}
+
+/** What holds up a machine on wheels. The wheels are where the collider is while it stands still. */
+export interface Suspension {
+  /** N on each wheel while the machine stands on level ground. */
+  readonly load: readonly number[];
+  /** Metres that this load presses the springs together. Less is stiffer. */
+  readonly sag: number;
+  /** Metres that a wheel can move down and up from there. */
+  readonly droop: number;
+  readonly bump: number;
+  /** Share of the damping that would stop it without swinging. */
+  readonly damping: number;
+  /** kg of each wheel, on top of what the `density` gives. */
+  readonly wheelMass: number;
+}
+
+export interface Engine {
+  /** N at the rim of each wheel, forwards. */
+  readonly force: readonly number[];
+  /** W for each wheel. From some speed on there is less force, or it would be more than this. */
+  readonly power: number;
+  /** m/s at the rim from which it does not push any more. */
+  readonly topSpeed: number;
+}
+
+export interface WheelState {
+  /** Metres above where it is at rest. */
+  readonly rise: number;
+  /** m/s at the rim, forwards. */
+  readonly speed: number;
 }
 
 /**

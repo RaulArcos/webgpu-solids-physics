@@ -5,13 +5,22 @@ import { LEVERS_AT_REST, type Excavator, type Levers } from '../excavator/excava
 import type { ExcavatorLooks } from '../excavator/looks';
 import type { Truck } from '../island/truck';
 import type { Bulky } from './apart';
+import type { Buggy } from './buggy';
 import type { Bulldozer } from './bulldozer';
 import type { Loader } from './loader';
 import type { Roller } from './roller';
 import { HANDS_OFF, type Rover } from './rover';
 import type { Ship } from './ships';
+import { Speedometer } from './speedometer';
 
-export const LAND_MACHINES = ['excavator', 'truck', 'bulldozer', 'loader', 'roller'] as const;
+export const LAND_MACHINES = [
+  'excavator',
+  'truck',
+  'bulldozer',
+  'loader',
+  'roller',
+  'buggy',
+] as const;
 export type LandMachine = (typeof LAND_MACHINES)[number];
 
 export const isOnLand = (name: string): name is LandMachine =>
@@ -24,7 +33,11 @@ interface LandFleetParts {
   readonly bulldozer: Bulldozer;
   readonly loader: Loader;
   readonly roller: Roller;
+  /** Not everywhere is there room for one. */
+  readonly buggy?: Buggy;
 }
+
+type Machine = Excavator | Truck | Rover;
 
 /** The machines on land, of which one at a time has a driver. */
 export class LandFleet {
@@ -33,21 +46,36 @@ export class LandFleet {
   readonly bulldozer: Bulldozer;
   readonly loader: Loader;
   readonly roller: Roller;
+  readonly buggy: Buggy | undefined;
+  /** Those that are there. */
+  readonly names: readonly LandMachine[];
   readonly #looks: ExcavatorLooks;
   readonly #rovers: readonly Rover[];
+  readonly #speedometers: ReadonlyMap<LandMachine, Speedometer>;
 
-  constructor({ excavator, looks, truck, bulldozer, loader, roller }: LandFleetParts) {
+  constructor({ excavator, looks, truck, bulldozer, loader, roller, buggy }: LandFleetParts) {
     this.excavator = excavator;
     this.truck = truck;
     this.bulldozer = bulldozer;
     this.loader = loader;
     this.roller = roller;
+    this.buggy = buggy;
+    this.names = LAND_MACHINES.filter((name) => this[name]);
     this.#looks = looks;
-    this.#rovers = [bulldozer, loader, roller];
+    this.#rovers = [bulldozer, loader, roller, ...(buggy ? [buggy] : [])];
+    this.#speedometers = new Map(
+      this.names.map((name) => [name, new Speedometer(this.at(name).body)]),
+    );
+  }
+
+  at(name: LandMachine): Machine {
+    const machine = this[name];
+    if (!machine) throw new Error(`There is no ${name} here`);
+    return machine;
   }
 
   get colliders(): Collider[] {
-    return LAND_MACHINES.flatMap((name) => [...this[name].colliders]);
+    return this.names.flatMap((name) => [...this.at(name).colliders]);
   }
 
   get models(): Model[] {
@@ -62,16 +90,25 @@ export class LandFleet {
       { pose: this.bulldozer.body, halfLength: 2.1, halfWidth: 1.5, mass: 12_000 },
       { pose: this.loader.body, halfLength: 2.3, halfWidth: 1.35, mass: 11_000 },
       { pose: this.roller.body, halfLength: 2.3, halfWidth: 1.15, mass: 12_000 },
+      ...(this.buggy
+        ? [{ pose: this.buggy.body, halfLength: 1.8, halfWidth: 1.1, mass: 900 }]
+        : []),
     ];
   }
 
   reset(): void {
-    for (const name of LAND_MACHINES) this[name].reset();
+    for (const name of this.names) this.at(name).reset();
   }
 
-  /** m/s */
+  /** m/s over the ground. */
   speedOf(name: LandMachine): number {
-    return name === 'excavator' ? 0 : Math.abs(this[name].speed);
+    return this.#speedometers.get(name)?.speed ?? 0;
+  }
+
+  /** m/s of its wheels or tracks, which is more than that where they spin. */
+  wheelSpeedOf(name: LandMachine): number {
+    const machine = this.at(name);
+    return 'speed' in machine ? Math.abs(machine.speed) : 0;
   }
 
   /**
@@ -96,12 +133,15 @@ export class LandFleet {
       );
     }
     const pedals = { drive, steer, lift: boom, tilt: bucket };
-    for (const name of ['bulldozer', 'loader', 'roller'] as const) {
+    for (const name of ['bulldozer', 'loader', 'roller', 'buggy'] as const) {
+      const machine = this[name];
+      if (!machine) continue;
       const motion = others[name];
-      if (motion) this[name].follow(motion, elapsed);
-      else this[name].update(active === name ? pedals : HANDS_OFF, elapsed);
+      if (motion) machine.follow(motion, elapsed);
+      else machine.update(active === name ? pedals : HANDS_OFF, elapsed);
     }
-    for (const name of LAND_MACHINES) this[name].body.torque = [0, 0, 0];
+    for (const name of this.names) this.at(name).body.torque = [0, 0, 0];
+    for (const speedometer of this.#speedometers.values()) speedometer.update(elapsed);
   }
 }
 

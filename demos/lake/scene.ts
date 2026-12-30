@@ -58,6 +58,7 @@ export function createScene(
   detail: Detail,
   cellSize = CELL_SIZE[detail],
   { ground, states }: Start = FROM_SCRATCH,
+  keepSwirls = false,
 ) {
   const waters = { level: WATER_LEVEL, ground: groundLevel };
   const barge = new Barge({ berth: BERTHS.barge, seaLevel: WATER_LEVEL, ground: groundLevel });
@@ -119,6 +120,8 @@ export function createScene(
     },
     performance: {
       preset: isSlow ? 'speed' : 'balanced',
+      keepSwirls,
+      reflections: true,
       maxWaterDepth: 3.4,
       surfaceScale: detail === 'ultra' ? 1 : isSlow ? 0.5 : 0.75,
       causticsInterval: 3,

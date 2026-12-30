@@ -1,7 +1,10 @@
 import type { MaterialOptions, Vec3 } from 'webgpu-solids-physics';
 import type { TerrainPoint } from 'webgpu-solids-physics/water';
 import { COAST_SOILS } from '../coast/landscape';
+import { SOILS } from '../excavator/terrain';
 import { mix, noise, smoothstep, toRectangle, type Place } from '../island/shapes';
+import type { Level } from './level';
+import { SHIPS, type ShipName } from './ships';
 
 /** Metres of the whole zone, of which more than half is sea. */
 export const WORLD = { width: 440, depth: 400 } as const;
@@ -14,9 +17,10 @@ export const ZONE_SOILS: Readonly<Record<string, MaterialOptions>> = {
   topsoil: COAST_SOILS.topsoil!,
   sand: COAST_SOILS.sand!,
   gravel: COAST_SOILS.gravel!,
-  clay: { base: 'clay' },
-  mud: { base: 'mud' },
-  snow: { base: 'snow', color: '#e3e8ee' },
+  // As strong as they are at full size, or nothing could drive there.
+  clay: { base: 'clay', cohesion: 9000, dampCohesion: 9000, brittleness: 8, healing: 0.5 },
+  mud: SOILS.mud!,
+  snow: { base: 'snow', color: '#e3e8ee', cohesion: 2000, dampCohesion: 2500 },
   // Only what the land looks like until somebody drives or digs there.
   grass: { base: 'dirt', color: '#76853f', variation: 0.5, grainSize: 0.03 },
   asphalt: { base: 'gravel', color: '#4b4d50', variation: 0.35, grainSize: 0.012 },
@@ -226,10 +230,36 @@ export const PLACES = {
   lake: [[87, 73], [96, 70.5], -Math.PI / 2],
   quay: [[20, -38.2], [20.9, -32.7], 0],
 } as const satisfies Record<string, readonly [Place, Place, number]>;
-export type PlaceName = keyof typeof PLACES;
 
-/** Where the other machines go: metres ahead of the excavator, and to its right. */
-export const BESIDE = { bulldozer: [-9, 0], loader: [-9, 6], roller: [-8, -6] } as const;
+/** The big test zone, with all of the machines and ships. */
+export const TEST_ZONE: Level = {
+  world: WORLD,
+  height: 7.5,
+  seaLevel: SEA_LEVEL,
+  depth: DEPTH,
+  soils: ZONE_SOILS,
+  surface,
+  terrainAt,
+  exposure,
+  places: PLACES,
+  lineUp: {
+    excavator: PLACES.quay[0],
+    truck: PLACES.quay[1],
+    loader: [31, -34],
+    bulldozer: [40, -34],
+    roller: [49, -34],
+    buggy: [12, -34],
+  },
+  beside: { bulldozer: [-9, 0], loader: [-9, 6], roller: [-8, -6], buggy: [6, -5] },
+  berths: {
+    barge: BERTH,
+    ...(Object.fromEntries(
+      Object.entries(SHIPS).map(([name, { berth }]) => [name, berth]),
+    ) as Record<ShipName, Place>),
+  },
+  first: 'excavator',
+  overview: { target: [0, 40], zoom: 0.24 },
+};
 
 /** World position on the surface. */
 export const onSurface = ([x, z]: Place): Vec3 => [x, surface(x, z), z];

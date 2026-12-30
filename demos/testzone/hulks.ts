@@ -19,7 +19,7 @@ export class Hulks {
   readonly #scoop: BucketCollider = { ...UNSEEN, shape: 'bucket', size: BUCKET_SIZE };
   readonly #excavator: Excavator;
 
-  constructor({ excavator, truck, bulldozer, loader, roller }: LandFleet) {
+  constructor({ excavator, truck, bulldozer, loader, roller, buggy }: LandFleet) {
     const hulk = ({ body }: { readonly body: Body }, height: number, size: Vec3): Hulk => ({
       body,
       middle: [0, height, 0],
@@ -32,6 +32,7 @@ export class Hulks {
       hulk(bulldozer, 0.6, [3.6, 1.2, 2.9]),
       hulk(loader, 0.8, [4.4, 1.3, 2.6]),
       hulk(roller, 0.8, [4.4, 1.4, 2.1]),
+      ...(buggy ? [hulk(buggy, 0.6, [3.2, 0.8, 1.8])] : []),
     ];
     this.colliders = [...this.#boxes.map(({ collider }) => collider), this.#scoop];
   }

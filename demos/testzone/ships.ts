@@ -5,7 +5,7 @@ import { installMachinery, type Controls, type MachineryType } from '../coast/ma
 import type { Box, Obstacle } from '../excavator/skip';
 import type { Place } from '../island/shapes';
 import { drawBoat, drawHopper, shareBelow, type CabinPlace } from './hull';
-import { SEA_LEVEL, surface } from './zone';
+import { WaterCannon } from './water-cannon';
 
 export interface ShipType {
   /** Length, height and width in metres. */
@@ -14,7 +14,7 @@ export interface ShipType {
   readonly draught: number;
   readonly berth: Place;
   readonly machinery: MachineryType;
-  /** Metres that its engine brings the weight aft, so that it lies level at rest. */
+  /** Metres that its engine has its weight behind that of the hull, so that it lies level at rest. */
   readonly aft: number;
   /** How it looks, or a hopper that things can be loaded into. */
   readonly look:
@@ -25,6 +25,8 @@ export interface ShipType {
         readonly bays?: readonly number[];
         readonly isFrigate?: boolean;
       };
+  /** Has a cannon on its foredeck, so many metres ahead of its middle and above it. */
+  readonly cannon?: readonly [ahead: number, up: number];
 }
 
 /** The boats of the water engine's own demos, as large as real ones, and some bigger ships. */
@@ -57,14 +59,30 @@ export const SHIPS = {
     aft: 0.17,
     look: { model: 'workboat', paint: '#1f4e6b' },
   },
+  // Pumps water out of the sea, and throws it at the beach or into something.
+  fireboat: {
+    size: [10.4, 3.7, 3.7],
+    draught: 0.85,
+    berth: [-22, -46],
+    machinery: {
+      thrust: 78_000,
+      propellers: 2,
+      propellerRadius: 0.42,
+      rudderArea: 1.2,
+      keelArea: 1.8,
+    },
+    aft: 0.17,
+    look: { model: 'workboat', paint: '#a8261d' },
+    cannon: [2.4, 1.15],
+  },
   freighter: {
     size: [15, 3.8, 4.8],
     draught: 1.05,
     berth: [0, -57],
     machinery: {
       thrust: 130_000,
-      propellers: 1,
-      propellerRadius: 0.6,
+      propellers: 2,
+      propellerRadius: 0.5,
       rudderArea: 1.8,
       keelArea: 3,
     },
@@ -76,10 +94,10 @@ export const SHIPS = {
     draught: 1.15,
     berth: [34, -72],
     machinery: {
-      thrust: 160_000,
-      propellers: 2,
-      propellerRadius: 0.75,
-      rudderArea: 4,
+      thrust: 280_000,
+      propellers: 3,
+      propellerRadius: 0.65,
+      rudderArea: 6,
       keelArea: 6,
     },
     aft: 0.3,
@@ -92,8 +110,8 @@ export const SHIPS = {
     berth: [-60, -100],
     machinery: {
       thrust: 560_000,
-      propellers: 2,
-      propellerRadius: 0.75,
+      propellers: 4,
+      propellerRadius: 0.55,
       rudderArea: 4,
       keelArea: 6,
     },
@@ -105,11 +123,12 @@ export const SHIPS = {
     draught: 0.5,
     berth: [48, -45.7],
     machinery: {
-      thrust: 130_000,
-      propellers: 1,
-      propellerRadius: 0.65,
-      rudderArea: 2.5,
+      thrust: 170_000,
+      propellers: 2,
+      propellerRadius: 0.5,
+      rudderArea: 3.5,
       keelArea: 4,
+      bowArea: 6,
     },
     aft: 0,
     look: 'hopper',
@@ -125,6 +144,9 @@ const WALL = 0.42;
 /** Its wheelhouse stands high enough to pour things in below it. */
 const CABIN: CabinPlace = { x: -8.2, from: 2.6, to: 4.7, length: 2.2 };
 
+/** Where a hull has its weight, below and behind its middle, as shares of its height and length. */
+const BALLAST = { depth: 0.35, aft: 0.105 } as const;
+
 /** Volumes relative to the box around them, as in the water engine. */
 const FULLNESS: Readonly<Record<BoatModel, number>> = {
   dinghy: 0.3,
@@ -137,9 +159,8 @@ const FULLNESS: Readonly<Record<BoatModel, number>> = {
 const LINES = { stiffness: 4, damping: 1.4, turning: 1.2, turnDamping: 1.6 } as const;
 /** Of each of the eight places of the hull that can touch the ground. */
 const GROUND = { stiffness: 6.5, damping: 1.5 } as const;
-/** How far a box rides up on its own bow wave, see `BOW_LIFT` of the barge. */
-const BOW_LIFT = 0.16;
-const DEEPLY_AGROUND = 0.3;
+/** Share of its weight on the ground that it takes to slide a hull over it. */
+const GROUND_FRICTION = 0.5;
 const STEEPEST_GROUND = 0.95;
 /** Seconds per frame up to which forces that depend on an old position have their full strength. */
 const FULL_STRENGTH_FRAME = 1 / 60;
@@ -163,7 +184,6 @@ export interface Waters {
   readonly level: number;
   readonly ground: (x: number, z: number) => number;
 }
-const SEA: Waters = { level: SEA_LEVEL, ground: surface };
 
 /** A ship or boat with an engine. It ties up again where it began when left alone there. */
 export class Ship implements Obstacle {
@@ -173,6 +193,7 @@ export class Ship implements Obstacle {
   readonly max: Vec3;
   readonly walls: readonly Box[];
   moored = true;
+  readonly cannon: WaterCannon | null;
   readonly #density: number;
   readonly #mass: number;
   readonly #inertia: number;
@@ -190,15 +211,14 @@ export class Ship implements Obstacle {
   /** What the machinery really does. */
   #pulled: readonly [throttle: number, rudder: number] = [0, 0];
   #sinceNews = 0;
-  #aground: [stern: number, bow: number] = [0, 0];
   #frame = FULL_STRENGTH_FRAME;
 
   constructor(
     readonly type: ShipType,
-    waters: Waters = SEA,
+    waters: Waters,
   ) {
     this.#ground = waters.ground;
-    const { size, draught, berth, look } = type;
+    const { size, draught, berth, look, aft } = type;
     const [length, height, width] = size;
     this.#start = [berth[0], waters.level - draught + height / 2, berth[1]];
     const isHopper = look === 'hopper';
@@ -207,16 +227,22 @@ export class Ship implements Obstacle {
     const fullness = isHopper ? 1 : FULLNESS[look.model];
     const density = (WATER_DENSITY * displaced) / fullness;
     this.#density = density;
+    // The engine sits further aft than the ballast of the hull.
+    const ballast: Vec3 = isHopper
+      ? [0, -height / 4, 0]
+      : [-BALLAST.aft * length - aft, -BALLAST.depth * height, 0];
     const common = {
       position: this.#start,
       rotation: [0, 0, 0, 1],
       size,
       density,
       visible: false,
-      // There is too little water below them to get out of their way. The water really carries the
-      // boats, so they squat, rise and lean by themselves. A hopper full of sand is too heavy for that.
+      // Its flat bottom is thinner than what the grid can tell from the water around it, so it is
+      // carried by the water that its shape pushes away.
       steady: isHopper,
+      // There is too little water below the big ones to get out of their way.
       keelGap: isHopper ? 0 : Math.max(draught - FELT, 0),
+      ballast,
     } as const;
     this.collider = isHopper
       ? { ...common, shape: 'box', hollow: true }
@@ -227,6 +253,8 @@ export class Ship implements Obstacle {
         ? drawHopper(size, WALL, CABIN)
         : drawBoat({ ...look, size, waterline: (2 * draught) / height - 1 }),
     };
+    const { cannon } = type;
+    this.cannon = cannon ? new WaterCannon(this.collider, [...cannon, 0]) : null;
     this.#controls = installMachinery(this.collider, type.machinery, {
       reach: [length / 2, width / 2],
       bottom: -height / 2,
@@ -300,11 +328,11 @@ export class Ship implements Obstacle {
     this.collider.rotation = [0, 0, 0, 1];
     this.collider.force = this.collider.torque = [0, 0, 0];
     this.#velocity = [0, 0, 0];
-    this.#aground = [0, 0];
     this.#turnRate = this.#lastHeading = this.#throttle = this.#rudder = 0;
     this.#cargo = this.#idle = 0;
     this.#pull(0, 0);
     this.moored = true;
+    this.cannon?.reset();
   }
 
   /** Call every frame. `weight` is what presses down on it, in N. */
@@ -316,7 +344,7 @@ export class Ship implements Obstacle {
     this.#weigh(weight, elapsed);
     this.#measure(elapsed);
 
-    const { berth, aft, look } = this.type;
+    const { berth } = this.type;
     const { heading } = this;
     const [x, , z] = this.collider.position;
     const isDriven = throttle !== 0 || rudder !== 0;
@@ -334,7 +362,6 @@ export class Ship implements Obstacle {
     const [vx, , vz] = this.#velocity;
     const force: [number, number, number] = [0, 0, 0];
     let turning = 0;
-    const ahead = [Math.cos(heading), -Math.sin(heading)] as const;
     if (this.moored) {
       const stiffness = LINES.stiffness * softness ** 2;
       const damping = LINES.damping * softness;
@@ -344,22 +371,9 @@ export class Ship implements Obstacle {
         -heading * LINES.turning * softness ** 2 - this.#turnRate * LINES.turnDamping * softness;
       this.#pull(0, 0);
     } else {
-      const isReversing = this.#throttle < 0;
-      // The skipper eases off once it is aground, but can still get back the way it came.
-      const free = Math.max(1 - this.#aground[isReversing ? 0 : 1], 0);
-      this.#pull(this.#throttle * free * (isReversing ? REVERSE : 1), this.#rudder);
+      this.#pull(this.#throttle * (this.#throttle < 0 ? REVERSE : 1), this.#rudder);
     }
     const torque: [number, number, number] = [0, turning * inertia, 0];
-    const sternDown = aft * GRAVITY * this.#mass;
-    torque[0] -= ahead[1] * sternDown;
-    torque[2] += ahead[0] * sternDown;
-    if (look === 'hopper') {
-      const running = Math.min(Math.max(ahead[0] * vx + ahead[1] * vz, 0), 4);
-      const lift = BOW_LIFT * running ** 2 * this.#mass;
-      force[1] += lift;
-      torque[0] -= ahead[1] * this.max[0] * lift;
-      torque[2] += ahead[0] * this.max[0] * lift;
-    }
     this.#touchGround(force, torque, softness);
     this.collider.force = force;
     this.collider.torque = torque;
@@ -426,7 +440,6 @@ export class Ship implements Obstacle {
     const [length, , width] = this.max;
     // The hull of a boat gets narrow towards its ends, and a hopper is a box.
     const isBox = this.collider.shape === 'box';
-    this.#aground = [0, 0];
     for (const along of [-1, -0.4, 0.4, 1]) {
       const breadth = isBox ? 1 : along === 1 ? 0.1 : 0.7;
       for (const side of [-1, 1]) {
@@ -436,8 +449,6 @@ export class Ship implements Obstacle {
         const [px, pz] = [x + arm[0], z + arm[2]];
         const depth = Math.min(this.#ground(px, pz) - y - arm[1], 1);
         if (depth <= 0) continue;
-        const end = along < 0 ? 0 : 1;
-        this.#aground[end] = Math.max(this.#aground[end], depth / DEEPLY_AGROUND);
         const slopeX = (this.#ground(px + 0.8, pz) - this.#ground(px - 0.8, pz)) / 1.6;
         const slopeZ = (this.#ground(px, pz + 0.8) - this.#ground(px, pz - 0.8)) / 1.6;
         const isWall = Math.hypot(slopeX, slopeZ) > STEEPEST_GROUND;
@@ -447,7 +458,10 @@ export class Ship implements Obstacle {
         const away = vx * normal[0] + vy * normal[1] + vz * normal[2];
         const spring = depth * GROUND.stiffness * softness ** 2;
         const push = Math.max(spring - (away * GROUND.damping * softness) / 2, 0) * this.#mass;
-        const drag = isWall ? 0 : (GROUND.damping * softness * this.#mass) / 4;
+        // Friction, but never more than what would stop it.
+        const sliding = Math.max(Math.hypot(vx, vz), 1e-3);
+        const stopping = GROUND.damping * softness * this.#mass;
+        const drag = isWall ? 0 : Math.min((GROUND_FRICTION * push) / sliding, stopping);
         const pull: Vec3 = [
           normal[0] * push - vx * drag,
           normal[1] * push,

@@ -182,6 +182,7 @@ class Coast {
       appearance: { waterColor: '#4db0c0', clarity: 6, foam: 0.8, floorColor: '#8d7a5c' },
       performance: {
         preset: isSlow ? 'speed' : 'balanced',
+        reflections: true,
         maxWaterDepth: DEEPEST_WATER,
         surfaceScale: detail === 'ultra' ? 1 : isSlow ? 0.5 : 0.75,
         causticsInterval: 3,

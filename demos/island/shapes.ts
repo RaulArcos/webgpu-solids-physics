@@ -59,30 +59,25 @@ export function noise(x: number, z: number, size: number): number {
   return 2 * mix(near, mix(at(i, j + 1), at(i + 1, j + 1), u), v) - 1;
 }
 
-/** A soft curve through all of the points, with a point about every metre. */
-export function curve(points: readonly Place[], isLoop: boolean): Place[] {
+/** A soft curve through all of the points, with a point about every metre. They can have more than a place. */
+export function curve<Point extends readonly [number, number, ...number[]]>(
+  points: readonly Point[],
+  isLoop: boolean,
+): Point[] {
   const count = points.length;
   const at = (i: number) =>
     points[isLoop ? (i + count) % count : Math.min(Math.max(i, 0), count - 1)]!;
-  const result: Place[] = [];
+  const result: Point[] = [];
   for (let i = 0; i < (isLoop ? count : count - 1); i++) {
     const [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
     const steps = Math.max(Math.round(Math.hypot(c[0] - b[0], c[1] - b[1])), 1);
     for (let j = 0; j < steps; j++) {
       const t = j / steps;
-      const blend = (axis: 0 | 1) =>
-        b[axis] +
-        0.5 *
-          t *
-          (c[axis] -
-            a[axis] +
-            t *
-              (2 * a[axis] -
-                5 * b[axis] +
-                4 * c[axis] -
-                d[axis] +
-                t * (3 * (b[axis] - c[axis]) + d[axis] - a[axis])));
-      result.push([blend(0), blend(1)]);
+      const blend = (axis: number) => {
+        const [p, q, r, s] = [a[axis]!, b[axis]!, c[axis]!, d[axis]!];
+        return q + 0.5 * t * (r - p + t * (2 * p - 5 * q + 4 * r - s + t * (3 * (q - r) + s - p)));
+      };
+      result.push(b.map((_, axis) => blend(axis)) as unknown as Point);
     }
   }
   result.push(isLoop ? result[0]! : at(count - 1));

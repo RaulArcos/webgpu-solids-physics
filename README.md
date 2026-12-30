@@ -74,7 +74,34 @@ solids.colliders.push(left, right);
 right.belt = -1; // Turns on the spot.
 ```
 
-[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. Heavy machines need `firmness` below, or they sink in. A tank holds 48 colliders and 8 bodies, or 32 colliders together with water.
+[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. A tank holds 56 colliders and 8 bodies, or 40 colliders together with water.
+
+Tracks stand on the soil as real ones do: wide ones on firm sand sink in a few centimetres, narrow ones get stuck in mud. How much a soil bears follows from its `friction` and `cohesion`. For wheels, say where the axles are and which way they point:
+
+```ts
+const wheels = { ...track, axles: [-1.3, 1.3], steering: [0, 0.4] }; // metres and radians
+```
+
+With a `suspension` each wheel gets a spring and turns by itself. You then give forces and not a speed, and read back what the wheels do:
+
+```js
+const left = {
+  ...wheels,
+  position: [0, 0.4, -0.9],
+  // N on each wheel at rest, then metres, a share of critical damping, and kg.
+  suspension: {
+    load: [2700, 2700],
+    sag: 0.12,
+    droop: 0.12,
+    bump: 0.2,
+    damping: 0.4,
+    wheelMass: 28,
+  },
+};
+left.engine = { force: [2900, 1800], power: 45_000, topSpeed: 20 }; // N at each rim, W, m/s
+left.brakes = [0, 0]; // N
+left.wheels; // [{ rise, speed }, …] in metres and m/s, for drawing them
+```
 
 The grid makes thin blades and teeth thicker than they are, so they would skate over the ground. `digs`, from 0 to 1, lets a part cut in: the higher it is, the less the ground below holds it up.
 
@@ -176,7 +203,9 @@ const layer = createSolidsLayer({
 - `holds` are rooms that belong to a machine, such as the bed of a truck. What is in them does not become part of the ground.
 - `particleCount` is the number of grains right now. `ground`, `fill` and `emitters` do nothing.
 
-[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with twelve machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader and a road roller. At sea there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:testzone` builds it as a page of its own.
+[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with fourteen machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader, a road roller and a dune buggy, which has more power than loose sand can hold. At sea there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a fireboat with a water cannon that pushes it back, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:testzone` builds it as a page of its own.
+
+[`demos/offroad`](demos/offroad) is an island with a course to race on: a road, a dirt track over a hill, a ford, and jumps, humps, rocks, mud and dunes to try the suspension on.
 
 This needs a version of webgpu-water-physics with the `extensions` option, and `seabed` for large worlds.
 

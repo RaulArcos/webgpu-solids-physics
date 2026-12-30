@@ -67,7 +67,7 @@ export const SOILS: Readonly<Record<string, MaterialOptions>> = {
   },
   sand: { base: 'sand', dampCohesion: 1500, grainSize: 0.022 },
   gravel: { base: 'gravel', grainSize: 0.075 },
-  mud: { base: 'mud', cohesion: 350, dampCohesion: 350, viscosity: 0.05, grainSize: 0.03 },
+  mud: { base: 'mud', cohesion: 9000, dampCohesion: 9000, viscosity: 0.05, grainSize: 0.03 },
 };
 
 export const LAYERS: readonly Fill[] = [

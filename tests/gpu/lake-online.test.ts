@@ -63,7 +63,7 @@ describe.skipIf(!device)('an online lake', () => {
     const [a, b] = [await createLake('loader', true), await createLake('workboat', false)];
     const [startX, , startZ] = a.scene.land.loader.body.position;
     const boatStart = a.scene.boats.workboat.collider.position[0];
-    const steps: number[] = [];
+    const [own, shown]: [number[], number[]] = [[], []];
     while (a.tank.water.time < 4) {
       const drive = a.tank.water.time > 1.2 ? 0.8 : 0;
       await Promise.all([a.frame(drive), b.frame(drive)]);
@@ -76,7 +76,8 @@ describe.skipIf(!device)('an online lake', () => {
           to.crew.receive(from.sent.shift()!, now);
         }
       }
-      steps.push(b.scene.land.loader.body.position[0]);
+      own.push(a.scene.land.loader.body.position[0]);
+      shown.push(b.scene.land.loader.body.position[0]);
     }
     const [there, here] = [stateOf(a.scene, 'loader'), stateOf(b.scene, 'loader')];
     const grains = await b.tank.grainPositions();
@@ -85,11 +86,13 @@ describe.skipIf(!device)('an online lake', () => {
     b.tank.destroy();
 
     expect(there.position[0] - startX).toBeGreaterThan(3);
-    // It is shown a fifth of a second ago.
+    // It is shown a fifth of a second ago, at up to 5 m/s.
     expect(there.position[0] - here.position[0]).toBeGreaterThan(0);
-    expect(there.position[0] - here.position[0]).toBeLessThan(1);
-    const jumps = steps.slice(1).map((x, i) => Math.abs(x - steps[i]!));
-    expect(Math.max(...jumps)).toBeLessThan(0.12);
+    expect(there.position[0] - here.position[0]).toBeLessThan(1.3);
+    // It moves as evenly as for its driver.
+    const largestStep = (places: readonly number[]) =>
+      Math.max(...places.slice(1).map((x, i) => Math.abs(x - places[i]!)));
+    expect(largestStep(shown)).toBeLessThan(1.15 * largestStep(own));
     // Its wheels press into the soil of someone who only watches it.
     const beside = Math.max(
       deepest(grains, startX + 1, startZ + 1),

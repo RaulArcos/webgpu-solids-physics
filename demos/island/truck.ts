@@ -11,6 +11,9 @@ import {
   type TrackCollider,
   type Vec3,
 } from 'webgpu-solids-physics';
+import { Drivetrain, springsFor } from '../testzone/drivetrain';
+import { Speedometer } from '../testzone/speedometer';
+import { steeringAngles, tightestBend, type Axles } from '../testzone/steering';
 import { beltSpeed } from '../excavator/excavator';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
 import type { Box, Obstacle } from '../excavator/skip';
@@ -26,10 +29,19 @@ export interface Wheel {
 }
 
 /** m/s */
-const TOP_SPEED = 9;
+const TOP_SPEED = 12;
 const REVERSE_SPEED = 3.5;
-const ACCELERATION = 2.6;
-const BRAKES = 6;
+/** The first of the axles steers, the two at the back drive. */
+const MOTOR = {
+  drives: [0, 0.5, 0.5],
+  force: 42_000,
+  brakes: 75_000,
+  power: 210_000,
+  topSpeed: TOP_SPEED,
+  reverseSpeed: REVERSE_SPEED,
+} as const;
+/** Stiff, for all that it carries. */
+const SPRINGS = { sag: 0.05, droop: 0.05, bump: 0.16, damping: 0.4, wheelMass: 260 } as const;
 /** Tightest turn in radians per metre, and the most it turns in a second. */
 const CURVATURE = 0.17;
 const TURN_RATE = 0.75;
@@ -43,10 +55,11 @@ const TIP_SPEED = 0.28;
 const WHEELS = { length: 4.4, height: 1, width: 0.55, offset: 1 } as const;
 /**
  * The mass of the whole truck but its bed. The soil has no need to feel the rest, and the layer has room
- * for no more than 16 colliders, of which the excavator takes 9.
+ * for no more than 40 colliders, of which the excavator takes 9.
  */
 const WHEEL_DENSITY = 1270;
 const AXLES = [1.72, -0.95, -1.95] as const;
+const STEERING: Axles = { at: AXLES, steers: [true, false, false], pivot: -1.45 };
 /** Outside of the bed, and where it is when it lies flat. */
 const BED: Vec3 = [4.1, 1.45, 2.6];
 const BED_AT: Vec3 = [-0.95, 1.95, 0];
@@ -87,8 +100,17 @@ export class Truck implements Obstacle {
   readonly #bedModel: Model;
   readonly #gate: Model;
   readonly #ram: Model;
-  readonly #wheels: readonly { readonly model: Model; readonly isFront: boolean }[];
-  #steering = 0;
+  readonly #drivetrain: Drivetrain;
+  /** Radians to the left, of the wheels on the left and right. */
+  #angles: readonly [readonly number[], readonly number[]] = [[], []];
+  readonly #speedometer: Speedometer;
+  readonly #wheels: readonly {
+    readonly model: Model;
+    readonly side: 0 | 1;
+    readonly axle: number;
+  }[];
+  /** 1/m of the bend that the front wheels are set to. */
+  #bend = 0;
   #rolled = 0;
   #load = 0;
 
@@ -104,10 +126,10 @@ export class Truck implements Obstacle {
       position: [-0.15, WHEELS.height / 2, z],
       size: [WHEELS.length, WHEELS.height, WHEELS.width],
       density: WHEEL_DENSITY,
+      axles: AXLES.map((x) => x + 0.15),
       friction: 0.95,
       belt: 0,
     });
-    this.#belts = [belt(-WHEELS.offset), belt(WHEELS.offset)];
     const box = (at: Vec3, size: Vec3, density: number): BoxCollider => ({
       ...hidden,
       shape: 'box',
@@ -129,7 +151,19 @@ export class Truck implements Obstacle {
       plate([w + outside, 0.05, 0], [FELT_WALL, 2 * h + 0.1, 2 * d]),
       plate([-w - outside, 0.05, 0], [FELT_WALL, 2 * h + 0.1, 2 * d - 0.7], true),
     ];
-    this.colliders = [...this.#belts, ...this.#bed.map(({ collider }) => collider)];
+    const bed = this.#bed.map(({ collider }) => collider);
+    const sides = [belt(-WHEELS.offset), belt(WHEELS.offset)] as const;
+    const resting = bed.map((part) => ({
+      ...part,
+      position: part.position.map((value, axis) => value + BED_AT[axis]!) as unknown as Vec3,
+    }));
+    const suspension = springsFor([...sides, ...resting], AXLES, SPRINGS);
+    this.#belts = [
+      { ...sides[0], suspension },
+      { ...sides[1], suspension },
+    ];
+    this.#drivetrain = new Drivetrain(MOTOR, this.#belts);
+    this.colliders = [...this.#belts, ...bed];
     const at = ([x, y, z]: Vec3, [sx, sy, sz]: Vec3): Box => ({
       min: [BED_AT[0] + x - sx, BED_AT[1] + y - sy, z - sz],
       max: [BED_AT[0] + x + sx, BED_AT[1] + y + sy, z + sz],
@@ -146,15 +180,18 @@ export class Truck implements Obstacle {
     this.#bedModel = { mesh: drawBed(), body };
     this.#gate = { mesh: drawGate(), body };
     this.#ram = { mesh: drawRam(), body };
+    this.#speedometer = new Speedometer(body);
     const wheel = drawWheel();
     this.#wheels = AXLES.flatMap((x, axle) =>
-      [-1, 1].map((side) => ({
-        isFront: axle === 0,
-        model: { mesh: wheel, body, position: [x, 0.5, side * 1.02] as Vec3 },
+      ([0, 1] as const).map((side) => ({
+        side,
+        axle,
+        model: { mesh: wheel, body, position: [x, 0.5, side === 0 ? -1.02 : 1.02] as Vec3 },
       })),
     );
     this.models = [
       { mesh: drawFrame(), body },
+      { mesh: drawCab(), body },
       this.#bedModel,
       this.#gate,
       this.#ram,
@@ -189,7 +226,8 @@ export class Truck implements Obstacle {
   }
 
   reset(): void {
-    this.speed = this.tilt = this.#steering = this.#load = 0;
+    this.speed = this.tilt = this.#bend = this.#load = 0;
+    this.#drivetrain.reset();
     this.body.position = this.#start;
     this.body.rotation = [0, 0, 0, 1];
     this.#placeBed();
@@ -197,7 +235,8 @@ export class Truck implements Obstacle {
 
   /** Puts it down somewhere else. */
   place(position: Vec3, heading: number): void {
-    this.speed = this.#steering = 0;
+    this.speed = this.#bend = 0;
+    this.#drivetrain.reset();
     this.body.position = position;
     this.body.rotation = rotationAround([0, 1, 0], (heading * 180) / Math.PI);
   }
@@ -207,22 +246,15 @@ export class Truck implements Obstacle {
     if (elapsed <= 0) return;
     const step = Math.min(elapsed, 1 / 20);
     // Slowly with the bed up, or it falls over.
-    const limit = this.tilt > 0.1 ? 0.25 : 1;
-    const wanted = drive * (drive < 0 ? REVERSE_SPEED : TOP_SPEED) * limit;
-    const slows = Math.abs(wanted) < Math.abs(this.speed) || wanted * this.speed < 0;
-    const most = (slows ? BRAKES : ACCELERATION) * step;
-    this.speed += Math.min(Math.max(wanted - this.speed, -most), most);
-    this.#steering += (steer - this.#steering) * (1 - Math.exp(-step / STEERING_SECONDS));
-
-    const pace = Math.abs(this.speed);
-    const rate = Math.min(pace * CURVATURE, TURN_RATE, GRIP / Math.max(pace, 0.1));
-    const turning = this.#steering * rate * Math.sign(this.speed);
-    // Both ends of the belts have to slip sideways in a bend, which takes a lot more than the inner
-    // side falling behind the outer one.
-    const arm = WHEELS.length / 2 - 0.4;
-    const across = turning * (WHEELS.offset + arm ** 2 / WHEELS.offset) * 0.8;
-    this.#belts[0].belt = this.speed - across;
-    this.#belts[1].belt = this.speed + across;
+    const isTooFast = this.tilt > 0.1 && Math.abs(this.speed) > TOP_SPEED / 4;
+    this.#speedometer.update(step);
+    this.#drivetrain.update(isTooFast ? 0 : drive, step);
+    this.speed = this.#drivetrain.speed;
+    const pace = Math.max(this.#speedometer.speed, 0.1);
+    const limits = { curvature: CURVATURE, turnRate: TURN_RATE, grip: GRIP };
+    const tightest = tightestBend(STEERING, limits, pace);
+    this.#bend += (steer * tightest - this.#bend) * (1 - Math.exp(-step / STEERING_SECONDS));
+    this.#steer();
 
     this.tilt = Math.min(Math.max(this.tilt + tip * TIP_SPEED * step, 0), STEEPEST);
     this.#placeBed();
@@ -234,27 +266,38 @@ export class Truck implements Obstacle {
 
   /** What someone else needs to know to show it the same way, besides where it is. */
   get motion(): readonly number[] {
-    return [this.tilt, this.#steering, this.#rolled];
+    return [this.tilt, this.#bend, this.#rolled];
   }
 
   /** Call every frame instead of `update` while someone else drives it, with their `motion`. */
-  follow([tilt = 0, steering = 0, rolled = 0]: readonly number[], elapsed: number): void {
+  follow([tilt = 0, bend = 0, rolled = 0]: readonly number[], elapsed: number): void {
     if (elapsed <= 0) return;
     this.speed = beltSpeed(this.#rolled, rolled, elapsed);
     for (const belt of this.#belts) belt.belt = this.speed;
     this.tilt = Math.min(Math.max(tilt, 0), STEEPEST);
-    this.#steering = steering;
+    this.#bend = bend;
+    this.#steer();
     this.#rolled = rolled;
     this.#placeBed();
     this.#turnWheels();
     this.#weigh(elapsed);
   }
 
+  #steer(): void {
+    this.#angles = [
+      steeringAngles(STEERING, this.#bend, -WHEELS.offset),
+      steeringAngles(STEERING, this.#bend, WHEELS.offset),
+    ];
+    this.#belts.forEach((belt, side) => (belt.steering = this.#angles[side as 0 | 1]));
+  }
+
   #turnWheels(): void {
     const spin = rotationAround([0, 0, 1], (-this.#rolled / 0.5) * (180 / Math.PI));
-    const turned = rotationAround([0, 1, 0], this.#steering * 28);
-    for (const { model, isFront } of this.#wheels) {
-      model.rotation = isFront ? combineRotations(turned, spin) : spin;
+    for (const { model, side, axle } of this.#wheels) {
+      const [x, , z] = model.position!;
+      model.position = [x, 0.5 + this.#drivetrain.riseOf(side, axle), z];
+      const angle = this.#angles[side][axle] ?? 0;
+      model.rotation = combineRotations(rotationAround([0, 1, 0], (angle * 180) / Math.PI), spin);
     }
   }
 
@@ -340,20 +383,27 @@ function drawFrame(): Mesh {
   for (const side of [-1, 1]) {
     mesh.box([-0.1, 0.98, side * 0.42], [5.9, 0.24, 0.14], DARK);
     mesh.box([0.55, 0.72, side * 1.02], [0.9, 0.5, 0.42], STEEL);
-    mesh.box([1.72, 1.12, side * 1.05], [1.35, 0.1, 0.5], RED);
     mesh.box([3.13, 0.95, side * 0.85], [0.08, 0.2, 0.36], LAMP);
-    mesh.box([2.7, 2.1, side * 1.38], [0.08, 0.42, 0.18], DARK);
   }
   mesh.cylinder([0.95, 1.1, 0.95], [0.95, 2.85, 0.95], 0.08, STEEL, 12);
   mesh.box([3.12, 0.72, 0], [0.18, 0.34, 2.4], DARK);
-  const cab = [
+  return mesh.build();
+}
+
+function drawCab(): Mesh {
+  const mesh = new MeshBuilder();
+  for (const side of [-1, 1]) {
+    mesh.box([1.72, 1.12, side * 1.05], [1.35, 0.1, 0.5], RED);
+    mesh.box([2.7, 2.1, side * 1.38], [0.08, 0.42, 0.18], DARK);
+  }
+  const outline = [
     [1.42, 0.98],
     [3.1, 0.98],
     [3.12, 1.62],
     [2.88, 2.62],
     [1.42, 2.62],
   ] as const;
-  mesh.slab(cab, -1.18, 1.18, RED);
+  mesh.slab(outline, -1.18, 1.18, RED);
   mesh.slab(
     [
       [1.75, 1.68],

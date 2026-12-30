@@ -8,6 +8,7 @@ import {
   type Vec3,
 } from 'webgpu-solids-physics';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
+import { clamp01 } from '../island/shapes';
 import { leaning, Rover, type Pedals } from './rover';
 
 const TRACK = { length: 3.5, height: 0.95, width: 0.75, offset: 1.1 } as const;
@@ -18,11 +19,13 @@ const REACH = 2.75;
 const WING_ANGLE = 0.45;
 /** Radians that the cutting edge is ahead of the top. */
 const RAKE = 0.3;
-/** Metres from the bottom of the tracks to the cutting edge, and per second. The tracks sink in first. */
-const LOWEST = 0.18;
+/** Metres from the bottom of the tracks up to the cutting edge, and per second. */
+const LOWEST = -0.22;
 const HIGHEST = 1;
 const PARKED = 0.35;
 const LIFT_SPEED = 0.5;
+/** N on the blade from which it rises by itself, like the load control of real ones, and where it does so at full speed. */
+const HEAVY = [45_000, 90_000] as const;
 const SHOES = 30;
 
 interface Plate {
@@ -103,7 +106,10 @@ export class Bulldozer extends Rover {
   }
 
   protected work({ lift }: Pedals, step: number): void {
-    this.lift = Math.min(Math.max(this.lift + lift * LIFT_SPEED * step, LOWEST), HIGHEST);
+    const [from, to] = HEAVY;
+    const relief = this.lift < 0 ? clamp01((this.resistance() - from) / (to - from)) : 0;
+    const rate = Math.max(lift, -1 + relief) + relief;
+    this.lift = Math.min(Math.max(this.lift + rate * LIFT_SPEED * step, LOWEST), HIGHEST);
     this.#pose();
   }
 

@@ -19,6 +19,8 @@ override usesList: bool = false;
 const MAX_SPEED = 0.9;
 // Slope of the faces of a solid that look down.
 const BELOW = -0.1;
+// How much the sides of a wheel look along its axle.
+const BESIDE_WHEEL = 0.7;
 
 // Pushes material near the pointer ray along with the pointer.
 fn stir(velocity: vec3f, position: vec3f) -> vec3f {
@@ -81,7 +83,10 @@ fn collideWithSolids(velocity: vec3f, position: vec3f, mass: f32) -> vec3f {
     result += push;
     if (collider.inverseMass > 0.0 || attachments[i].measured == 1u) {
       // A tool that digs is thinner than the grid allows, so the ground below hardly holds it up.
-      let felt = select(1.0, 1.0 - attachments[i].digs, surface.normal.y < BELOW);
+      var felt = select(1.0, 1.0 - attachments[i].digs, surface.normal.y < BELOW);
+      // Below and in front of wheels, stand-on-soil.wgsl knows better than these soft grains.
+      let sideways = dot(surface.normal, rotate(collider.rotation, vec3f(0.0, 0.0, 1.0)));
+      felt = select(felt, 0.0, attachments[i].rolls == 1u && abs(sideways) < BESIDE_WHEEL);
       react(i, position - collider.center, -push * mass * felt);
     }
   }

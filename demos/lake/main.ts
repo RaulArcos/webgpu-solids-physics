@@ -5,7 +5,7 @@ import { Operator } from '../excavator/operator';
 import { isPhone } from '../shared/device-speed';
 import { keepApart, type Bulky } from '../testzone/apart';
 import { ChaseCamera } from '../testzone/chase-camera';
-import { bulkOfBarge, bulkOfShip, isOnLand, LAND_MACHINES } from '../testzone/fleet';
+import { bulkOfBarge, bulkOfShip, isOnLand } from '../testzone/fleet';
 import levers from '../testzone/levers.html?raw';
 import {
   connectCamera,
@@ -168,7 +168,7 @@ class Lake {
   #nextGauge = 0;
 
   static async create(detail: Detail, start: Start): Promise<Lake> {
-    const scene = createScene(detail, CELL_SIZE[detail], start);
+    const scene = createScene(detail, CELL_SIZE[detail], start, !isPhone);
     const water = await createWater(canvas, {
       ...scene.water,
       realTimeFps: REAL_TIME_FPS,
@@ -226,9 +226,9 @@ class Lake {
     const now = Number(document.timeline.currentTime ?? performance.now());
     const motions = crew.lead(this.scene, now);
     land.update(machine && isOnLand(machine) ? machine : null, pulled, elapsed, motions);
-    const inUse = LAND_MACHINES.filter((name) => room.isDriven(name));
+    const inUse = land.names.filter((name) => isVehicle(name) && room.isDriven(name));
     this.#parking.update(
-      inUse.map((name) => land[name].body),
+      inUse.map((name) => land.at(name).body),
       elapsed,
     );
     for (const name of ['barge', 'dinghy', 'workboat'] as const) {
@@ -284,6 +284,9 @@ class Lake {
     gauge('truckCargo').textContent = tonnes(land.truck.cargo);
     gauge('cargo').textContent = tonnes(boats.barge.cargo);
     if (machine) gauge('speed').textContent = kilometresPerHour(this.#speedOf(machine));
+    if (machine && isOnLand(machine)) {
+      gauge('wheels').textContent = kilometresPerHour(this.scene.land.wheelSpeedOf(machine));
+    }
   }
 }
 

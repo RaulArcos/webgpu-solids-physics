@@ -51,6 +51,7 @@
     "build:lake": "vite build --config vite.lake.config.ts",
     "build:island": "vite build --config vite.island.config.ts",
     "build:testzone": "vite build --config vite.testzone.config.ts",
+    "build:offroad": "vite build --config vite.offroad.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",

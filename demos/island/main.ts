@@ -251,6 +251,7 @@ class Island {
       },
       performance: {
         preset: isSlow ? 'speed' : 'balanced',
+        reflections: true,
         maxWaterDepth: DEEPEST_WATER,
         surfaceScale: detail === 'ultra' ? 1 : 0.75,
         causticsInterval: 3,

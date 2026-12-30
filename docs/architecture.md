@@ -97,6 +97,13 @@ A `Body` is a set of colliders that move as one. `body.ts` adds up their mass an
 - A part with `digs` stands on the firm ground and not on the loose layer, and feels only a share of what pushes it up. With all of it a blade skates over the ground, and with none a loader dives in nose first.
 - `take-reaction.wgsl` reads the momentum that grid nodes gave to each collider. The average over 50 ms goes back to the page as `load`. Grains near a measured collider stay awake, because sleeping ones push on nothing.
 - **Walls need two grid cells.** A node inside a solid is pushed out through the nearest face. In a thin wall that can be the wrong one, and then nothing holds the grains. The `bucket` shape knows its inside, so it gets by with one and a half.
+- **Soil carries wheels by formula, not by grains.** The solver's grains are softer than real ones, and everything heavy used to sink into them. `footing.ts` keeps the height, the material and the wetness of the soil for every column near a machine, and `stand-on-soil.wgsl` works out what it bears: more where it sticks together, deeper down, and below wide tracks (Terzaghi). Below that load a wheel stands, above it it sinks. Sideways it holds up to Coulomb's limit, so wheels spin and slide. The grains still get pushed, which makes the tracks and the piles.
+- Wheels and tracks touch the soil in up to 96 points per body. What they push is kept from one substep to the next, and then a few rounds are enough. It is in a storage buffer, because as private memory the shader took a minute to compile.
+- A wheel in soft soil next to a road is a little below the road. `roadNormal` in `move-bodies.wgsl` lets it roll over that edge. As a wall it stopped trucks, and as a ramp it threw them into the air.
+- **Wheels on springs are masses of their own** (`roll-on-wheels.wgsl`). Each one slides up and down on the machine and turns freely. The engine and the brakes turn the wheel, the ground acts on the wheel, and the spring carries the machine. Diving, leaning, jumping, spinning and locking all follow from that. Springs, brakes and ground are solved in turns within a substep, or stiff springs would shake.
+- A tyre slips a little before it slides (`creepOf`). Without that, four wheels that are turned all the way lock each other and the machine cannot start.
+- `demos/testzone/drivetrain.ts` is the driver's side of it: it turns the pedal into newtons for each axle. How fast the machine then goes is up to the ground.
+- `demos/testzone/steering.ts` turns the wheels on each axle, further on the inside of a bend. At speed the driver steers as far as the tyres hold and a little more, since they have to slip to hold. Once the tail slides, the wheels turn back into it by themselves. Tracks and the roller run one side faster instead.
 - Hydraulics are up to the page. `demos/excavator/excavator.ts` works out the torque at each hinge from `load`, and slows the joint down as it nears the limit.
 
 ## Water
@@ -134,15 +141,16 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 - One grain on screen is not one grain in the solver. A particle stands for a clump about half a grid cell wide, and layers thinner than two cells are unreliable. That also limits how fine a channel water can cut.
 - Material is slightly springy, because real stiffness would need far smaller steps.
-- The layer takes 32 colliders of its own, and leaves out any more.
+- The layer takes 40 colliders of its own, and leaves out any more.
 - Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
 - Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
-- The water feels a barge as a plain box, which digs its bow in at speed. `BOW_LIFT` in `demos/coast/barge.ts` stands for the sloping bow of a real one.
+- The water feels a barge as a plain box, which would dig its bow in at speed. The slope below the bow of a real one is a tilted fin, `bowArea` in `demos/coast/machinery.ts`. It only lifts when water runs against it.
 - Ships are driven only by the propellers, rudders and keels of the water engine, see `demos/coast/machinery.ts`. No code sets their speed or turn. In a sea of 1.7 m, waves run at about 4 m/s, and a wide hull like the container ship cannot get past its own bow wave. More thrust does not change that.
-- All vessels together may have 32 propellers and fins. The test zone uses nearly all of them.
+- All vessels together may have 64 propellers and fins.
 - Loose colliders and bodies pass through each other. The excavator checks its own arm against the skip.
 - Moving an arm does not push the machine back, only what the arm touches does.
-- Heavy loads sink in too far, because the solver's ground is softer than real ground. `firmness` helps, but costs steps.
+- Whatever is not a track sinks in too far under a heavy load, because the solver's ground is softer than real ground. `firmness` helps, but costs steps.
+- The roller, the bulldozer and the excavator have no springs. Their belts run at a given speed, whatever the engine would manage.
 - `focus` does not follow the action. What starts as ground stays ground.
 - There is no dust. The first optimization of the water engine, about foam, has no counterpart here except sleeping.
 - With water, muddy water is not tinted, and wet grains behind other grains are not refracted.
@@ -150,6 +158,10 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - The pattern stays in place under resting material and moves along with moving material. It blends between the two as material starts or stops.
 - The first visit to a page with water takes a while on Windows, because the shaders have to be compiled: 5 to 6 seconds for `demos/coast` on the laptop used for the table in the README. After that the browser remembers them. `gpu/pipeline.ts` compiles them side by side. Calling a long function in several places of a shader makes it much worse, because compilers paste it in every time.
 - `load` and positions of solids reach the page a few frames late. Springs that use them, like the moorings in `demos/coast/barge.ts`, have to get softer when frames take long.
+
+## Levels
+
+`demos/testzone/stage.ts` shows a `Level`: the ground, the soils, the places and what is parked where. `zone.ts` is the test zone and `demos/offroad/course.ts` the off-road course. A new one needs no more than such a file and a page that opens it.
 
 ## The online lake
 

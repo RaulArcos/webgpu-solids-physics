@@ -9,6 +9,10 @@
 // What most parts stand on, and in x of the other one the firm ground below what can be dug.
 @group(0) @binding(5) var<storage, read> ground: array<vec2f>;
 @group(0) @binding(6) var<storage, read> firmGround: array<vec2f>;
+@group(0) @binding(7) var<storage, read> footings: array<Footing>;
+// MAX_CONTACTS for each body. They keep what the soil gave in the last substep.
+@group(0) @binding(8) var<storage, read_write> contacts: array<Contact>;
+@group(0) @binding(9) var<uniform> materials: array<Material, MAX_MATERIALS>;
 
 // Seconds over which the loads that are read back are averaged.
 const LOAD_SECONDS = 0.05;
@@ -16,7 +20,13 @@ const CONTACT_ROUNDS = 3;
 // Share per substep of an overlap with the ground that is pushed out, and the most of it in cells.
 const PUSH_OUT = 0.1;
 const MAX_PUSH_OUT = 0.03;
+// Seconds that wheels take for it, like tyres and springs that give. Any faster would throw a machine up.
+const EASE_SECONDS = 0.08;
 const GROUND_FRICTION = 0.8;
+// Slope from which firm ground is the side of a step. Wheels roll over one that is lower than this share
+// of their radius, such as the edge of a road.
+const STEP_SLOPE = 0.7;
+const CLIMBS = 0.5;
 // Cells and radians per substep.
 const MAX_BODY_SPEED = 0.4;
 const MAX_BODY_SPIN = 0.05;
@@ -83,6 +93,23 @@ fn groundNormal(point: vec3f, digs: bool) -> vec3f {
   return normalize(vec3f(rise.x, 2.0, rise.y));
 }
 
+// For wheels: the gentler one of the slopes to both sides, so that a road is flat up to its edge. If
+// both are steep it is the edge itself, and they roll over one that is low.
+fn roadNormal(point: vec3f, height: f32, canClimb: bool) -> vec3f {
+  var rise = vec2f(0.0);
+  for (var axis = 0u; axis < 2u; axis++) {
+    var step = vec3f(0.0);
+    step[axis * 2u] = 1.0;
+    let ahead = groundAt(point + step, true) - height;
+    let behind = height - groundAt(point - step, true);
+    rise[axis] = select(0.0, sign(ahead) * min(abs(ahead), abs(behind)), ahead * behind > 0.0);
+  }
+  if (canClimb && length(rise) > STEP_SLOPE) {
+    rise = vec2f(0.0);
+  }
+  return normalize(vec3f(-rise.x, 1.0, -rise.y));
+}
+
 // Stops one point of a part at a surface that does not move, with friction.
 fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
   if (depth <= 0.0) {
@@ -97,7 +124,8 @@ fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
 
   let across = cross(arm, normal);
   let give = inverseMass + dot(across, applyInverseInertia(body, across));
-  let wanted = min(depth * PUSH_OUT, MAX_PUSH_OUT);
+  let share = select(PUSH_OUT, min(params.timeStep / EASE_SECONDS, PUSH_OUT), attachments[part].rolls == 1u);
+  let wanted = min(depth * share, MAX_PUSH_OUT);
   let push = max(wanted - dot(moving, normal), 0.0) / give;
   var impulse = normal * push;
 
@@ -117,8 +145,13 @@ fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
 
 // The solid ground below the grains, and the walls of the tank.
 fn standOnGround(body: u32, part: u32) {
+  // Wheels on springs do that by themselves, unless the machine lies on its side.
+  if (isSprung(part) && up.y > 0.5) {
+    return;
+  }
   let middle = colliders[part].center;
-  let digs = attachments[part].digs > 0.0;
+  // Soil carries wheels in its own way, so here they only touch what is firm.
+  let digs = attachments[part].digs > 0.0 || attachments[part].rolls == 1u;
   let radius = colliders[part].radius;
   let size = vec3f(params.worldSize);
   let isNearWall = any(middle.xz - radius < vec2f(0.0)) || any(middle.xz + radius > size.xz);
@@ -144,7 +177,11 @@ fn standOnGround(body: u32, part: u32) {
         if (point.y >= height) {
           continue;
         }
-        normal = groundNormal(point, digs);
+        if (attachments[part].rolls == 1u) {
+          normal = roadNormal(point, height, height - point.y < CLIMBS * extent.y);
+        } else {
+          normal = groundNormal(point, digs);
+        }
         depth = (height - point.y) * normal.y;
       } else {
         let axis = ((surface - 1u) / 2u) * 2u;
@@ -185,6 +222,8 @@ fn freezeBody(body: u32) {
   bodies[body].spin = vec3f(0.0);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
     if (attachments[i].body == body + 1u) {
+      attachments[i].climb = vec4f(0.0);
+      attachments[i].rim = vec4f(0.0);
       colliders[i].velocity = vec3f(0.0);
       colliders[i].angularVelocity = vec3f(0.0);
     }
@@ -216,6 +255,7 @@ fn moveBody(body: u32) {
   velocity += force * bodies[body].inverseMass + params.gravity;
   spin += applyInverseInertia(body, torque);
 
+  standOnSoil(body);
   for (var round = 0; round < CONTACT_ROUNDS; round++) {
     for (var n = 0u; n < partCount; n++) {
       let i = parts[n];

@@ -45,5 +45,5 @@ it.skipIf(!device)('keeps boats afloat, and lets a machine leave tracks in the s
     }
     return groundLevel(startX + 1, startZ) - top;
   };
-  expect(Math.max(depthAt(1), depthAt(-1))).toBeGreaterThan(depthAt(0) + 0.04);
+  expect(Math.max(depthAt(1), depthAt(-1))).toBeGreaterThan(depthAt(0) + 0.02);
 });

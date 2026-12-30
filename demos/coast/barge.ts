@@ -36,21 +36,20 @@ const CABIN = { x: -3.1, from: 1.75, to: 3.35, length: 1.3 } as const;
 
 const GRAVITY = 9.81;
 const THRUST = 19_000;
-const MACHINERY = { propellers: 1, propellerRadius: 0.5, rudderArea: 1.4, keelArea: 1.2 } as const;
-/**
- * A real barge has a sloping bow that rides up on the water ahead. The hull that the water feels is a
- * plain box, which would dig itself in. In N at 1 m/s, growing with the square of the speed.
- */
-const BOW_LIFT = 1_500;
-/** m/s from which it lifts no more. */
-const MOST_LIFT_SPEED = 4;
+const MACHINERY = {
+  propellers: 1,
+  propellerRadius: 0.5,
+  rudderArea: 1.4,
+  keelArea: 1.2,
+  bowArea: 2.5,
+} as const;
 /** The mooring lines, in N/m and N per m/s. */
 const LINE_STIFFNESS = 60_000;
 const LINE_DAMPING = 16_000;
 const FENDER_STIFFNESS = 60_000;
 const FENDER_DAMPING = 14_000;
-/** Metres of the hull in the ground at which the engine cannot push it any further. */
-const DEEPLY_AGROUND = 0.3;
+/** Share of its weight on the ground that it takes to slide the hull over it. */
+const GROUND_FRICTION = 0.5;
 /** Metres of rise per metre. Anything steeper is a wall. */
 const STEEPEST_GROUND = 0.95;
 /**
@@ -76,8 +75,6 @@ export class Barge implements Obstacle {
   readonly #controls: Controls;
   #last: Vec3;
   #velocity: Vec3 = [0, 0, 0];
-  /** How badly the stern and the bow are stuck, from 0. */
-  #aground: [stern: number, bow: number] = [0, 0];
   #idle = 0;
   #cargo = 0;
   /** What the machinery really does. */
@@ -161,7 +158,6 @@ export class Barge implements Obstacle {
     this.moored = true;
     this.#cargo = this.#idle = 0;
     this.#velocity = [0, 0, 0];
-    this.#aground = [0, 0];
     this.#last = this.collider.position;
   }
 
@@ -214,11 +210,8 @@ export class Barge implements Obstacle {
       this.moored = true;
     }
 
-    const ahead = rotateVector(this.#rotation, [1, 0, 0]);
     const [vx, , vz] = this.#velocity;
-    // Aground, it can only get back the way it came.
-    const free = Math.max(1 - this.#aground[throttle < 0 ? 0 : 1], 0);
-    this.#pull(this.moored ? 0 : throttle * free, this.moored ? 0 : rudder);
+    this.#pull(this.moored ? 0 : throttle, this.moored ? 0 : rudder);
     let force: [number, number, number] = [0, 0, 0];
     let turning = 0;
     if (this.moored) {
@@ -229,15 +222,7 @@ export class Barge implements Obstacle {
       ];
       turning = -this.heading * 60_000 * stiffness;
     }
-    const running = Math.min(Math.max(ahead[0] * vx + ahead[2] * vz, 0), MOST_LIFT_SPEED);
-    const lift = BOW_LIFT * running ** 2;
-    const bow = HULL[0] / 2;
-    force[1] += lift;
-    const torque: [number, number, number] = [
-      -ahead[2] * bow * lift,
-      turning,
-      ahead[0] * bow * lift,
-    ];
+    const torque: [number, number, number] = [0, turning, 0];
     const { ground } = this.#waters;
     if (ground) this.#touchGround(ground, force, torque, stiffness, damping);
     else torque[1] += this.#fend(force, stiffness, damping);
@@ -257,7 +242,6 @@ export class Barge implements Obstacle {
     damping: number,
   ): void {
     const [x, y, z] = this.collider.position;
-    this.#aground = [0, 0];
     for (const along of [-1, -0.4, 0.4, 1]) {
       for (const side of [-1, 1]) {
         const arm = rotateVector(this.#rotation, [
@@ -268,8 +252,6 @@ export class Barge implements Obstacle {
         const [px, pz] = [x + arm[0], z + arm[2]];
         const depth = Math.min(ground(px, pz) - y - arm[1], 1);
         if (depth <= 0) continue;
-        const end = along < 0 ? 0 : 1;
-        this.#aground[end] = Math.max(this.#aground[end], depth / DEEPLY_AGROUND);
         const reach = 0.8;
         const slopeX = (ground(px + reach, pz) - ground(px - reach, pz)) / (2 * reach);
         const slopeZ = (ground(px, pz + reach) - ground(px, pz - reach)) / (2 * reach);
@@ -282,7 +264,11 @@ export class Barge implements Obstacle {
           depth * FENDER_STIFFNESS * stiffness - (away * FENDER_DAMPING * damping) / 2,
           0,
         );
-        const drag = isWall ? 0 : (FENDER_DAMPING * damping) / 4;
+        // Friction, but never more than what would stop it.
+        const sliding = Math.max(Math.hypot(vx, vz), 1e-3);
+        const drag = isWall
+          ? 0
+          : Math.min((GROUND_FRICTION * push) / sliding, FENDER_DAMPING * damping);
         const pull: Vec3 = [
           normal[0] * push - vx * drag,
           normal[1] * push,

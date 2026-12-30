@@ -14,6 +14,14 @@ export const tonnes = (kilograms: number) =>
 export const kilometresPerHour = (speed: number) =>
   `${(speed * 3.6).toLocaleString(language, ONE_DIGIT)} km/h`;
 
+/** Of seconds, as m:ss.t */
+export function minutes(seconds: number | null): string {
+  if (seconds === null) return '–';
+  const tenths = Math.floor(seconds * 10);
+  const rest = new Intl.NumberFormat(language, { ...ONE_DIGIT, minimumIntegerDigits: 2 });
+  return `${Math.floor(tenths / 600)}:${rest.format((tenths % 600) / 10)}`;
+}
+
 /** Shows the levers and gauges of one machine. */
 export function showControlsOf(machine: string, kind: string): void {
   for (const part of document.querySelectorAll<HTMLElement>('[data-for]')) {

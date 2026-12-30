@@ -12,6 +12,7 @@ import {
 } from '../../src/simulation/material';
 import {
   groundBelow,
+  type Ground,
   restingStrain,
   seedLayers,
   toLayer,
@@ -55,13 +56,15 @@ export interface TestOptions
   /** `material` is an index into `materials`. */
   readonly fill?: readonly (Fill & { readonly index?: number })[];
   readonly focus?: Focus;
+  /** Solid ground in any shape, instead of `focus`. */
+  readonly ground?: Ground;
 }
 
 export const GRAVITY: Vec3 = [0, -9.81, 0];
 
 export function createSimulation(options: TestOptions = {}): GranularSimulation {
   if (!device) throw new Error('No GPU available');
-  const { materials: names = ['sand'], fill = [], focus, ...rest } = options;
+  const { materials: names = ['sand'], fill = [], focus, ground: firm, ...rest } = options;
   const config = createSimulationConfig({
     tank: { width: 1, height: 0.5, depth: 0.5 },
     cells: 30_000,
@@ -71,7 +74,7 @@ export function createSimulation(options: TestOptions = {}): GranularSimulation 
   });
   const materials = names.map(resolveMaterial);
   const layers = fill.map((part) => toLayer(part, part.index ?? 0, config.tank));
-  const ground = focus && groundBelow(layers, focus);
+  const ground = firm ?? (focus && groundBelow(layers, focus));
   const simulation = new GranularSimulation(device, config, { ...rest, materials, ground });
   simulation.setGravity(options.gravity ?? GRAVITY);
   const seeds = seedLayers(layers, config.particleSpacing, createRandom(1), ground);

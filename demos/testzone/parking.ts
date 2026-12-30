@@ -1,5 +1,5 @@
 import type { Body } from 'webgpu-solids-physics';
-import { LAND_MACHINES, type LandFleet } from './fleet';
+import type { LandFleet } from './fleet';
 
 /** Seconds that a machine gets to settle before it is parked. */
 const SETTLES = 3;
@@ -12,7 +12,7 @@ export class Parking {
   readonly #idle = new Map<Body, number>();
 
   constructor(fleet: LandFleet) {
-    this.#bodies = LAND_MACHINES.map((name) => fleet[name].body);
+    this.#bodies = fleet.names.map((name) => fleet.at(name).body);
   }
 
   /** Call every frame with the machines on land that are in use. */
