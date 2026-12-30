@@ -144,6 +144,8 @@ export const MaterialLayout = defineStruct('Material', {
   dampCohesion: 'f32',
   /** Tangent of the angle of friction. */
   slope: 'f32',
+  /** Of a cube of one cell, as `cohesion`: what soil presses with for every cell of depth. */
+  weight: 'f32',
   /** Load that the soil bears: for its cohesion, for each cell of depth and for each cell of width. */
   bearing: 'vec3f',
 });
@@ -182,6 +184,9 @@ export const AttachmentLayout = defineStruct('Attachment', {
   rotation: 'vec4f',
   /** 0 to use that of the simulation. */
   friction: 'f32',
+  /** Cells that the tread stands out, and from one row of it to the next. 0 for a smooth wheel. */
+  lugs: 'f32',
+  lugGap: 'f32',
   /** Speed of the belt around the solid. */
   belt: 'f32',
   /** 1 to keep track of the load. */
@@ -254,32 +259,20 @@ export const MAX_AXLES = 4;
 
 /** A place where a wheel or track touches the soil. */
 export const ContactLayout = defineStruct('Contact', {
-  /** From the centre of mass. */
-  arm: 'vec3f',
-  /** Out of the ground. */
-  normal: 'vec3f',
-  /** Most momentum per substep that the soil can give, or 0 without contact. */
-  limit: 'f32',
-  /** What it gives: out of the ground, and sideways. */
+  /** Momentum per substep that the ground gives sideways, and out of the ground. */
   drag: 'vec3f',
   push: 'f32',
-  /** Most that it gives sideways: the part that is cohesion, and for every bit of `push`. */
-  hold: 'f32',
-  slope: 'f32',
-  /** Speed of the wheel or the belt over the ground if it does not slip, backwards. 1 for wheels on springs. */
-  belt: 'vec3f',
-  /** Speed at which it is pushed out of the ground. */
-  rebound: 'f32',
 });
 
 export const MAX_BODIES = 8;
 
-export const MAX_COLLIDERS = 56;
+/** No more than update-grid.wgsl has cells in a block, because each of them looks at one. */
+export const MAX_COLLIDERS = 64;
 
 /** In a tank of water, slots from here on hold copies of the colliders of that engine. */
 export const FIRST_BORROWED = 40;
 /** How many colliders the water engine has. */
-export const MAX_BORROWED = 16;
+export const MAX_BORROWED = 24;
 
 /** Cells along each side of a block, the unit that falls asleep. */
 export const BLOCK_SIZE = 4;

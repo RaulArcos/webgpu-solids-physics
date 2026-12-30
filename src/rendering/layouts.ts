@@ -35,4 +35,6 @@ export const FrameLayout = defineStruct('Frame', {
   /** Cells of the grid along x and z. */
   gridSize: 'vec2u',
   isWindowed: 'u32',
+  /** Metres from the camera up to which loose particles are drawn in pieces. */
+  splitReach: 'f32',
 });

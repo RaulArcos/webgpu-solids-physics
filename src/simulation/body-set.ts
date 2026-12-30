@@ -23,6 +23,7 @@ const GRAVITY = 9.81;
 /** Metres in one frame. A guided body does not travel further than this, it is put down there. */
 const LONGEST_GLIDE = 1;
 
+const SMOOTH = { height: 0, gap: 1 } as const;
 /** Coulomb friction of 0 means "not set" on the GPU. */
 const NO_FRICTION = 1e-6;
 
@@ -289,6 +290,7 @@ export class BodySet {
     const perStep = elapsed > 0 ? timeStep / elapsed : 0;
     const turn = angularVelocity(attached.rotation, rotation, 1);
     const axles = wanted.shape === 'track' ? (wanted.axles ?? []).slice(0, MAX_AXLES) : [];
+    const lugs = (wanted.shape === 'track' && wanted.lugs) || SMOOTH;
     const values = new StructArray(AttachmentLayout);
     const offset = scale(position, 1 / cellSize);
     values.set(0, {
@@ -296,6 +298,8 @@ export class BodySet {
       body: body ? this.indexOf(body) + 1 : 0,
       rotation,
       friction: friction === undefined ? 0 : Math.max(friction, NO_FRICTION),
+      lugs: lugs.height / cellSize,
+      lugGap: lugs.gap / cellSize,
       belt: (belt * timeStep) / cellSize,
       measured: (body && !body.parked) || measureLoad ? 1 : 0,
       digs: Math.min(Math.max(digs, 0), 1),

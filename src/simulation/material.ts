@@ -190,6 +190,7 @@ export interface SolverMaterial {
   readonly cohesion: number;
   readonly dampCohesion: number;
   readonly slope: number;
+  readonly weight: number;
   readonly bearing: Vec3;
 }
 
@@ -228,6 +229,7 @@ export function toSolverMaterial(material: Material, config: SimulationConfig): 
     cohesion: material.cohesion * perCell,
     dampCohesion: material.dampCohesion * perCell,
     slope: Math.tan((material.friction * Math.PI) / 180),
+    weight: weight * perCell,
     bearing: [forCohesion, forDepth * weight * perCell, 0.5 * forWidth * weight * perCell],
     density: material.density / WATER_DENSITY,
     frictionSlope,

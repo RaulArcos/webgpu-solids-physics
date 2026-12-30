@@ -78,7 +78,7 @@ export interface SolidsLayerOptions extends PileOptions {
   performance?: PerformancePreset | PerformanceOptions;
   /**
    * Solids that only the material feels, such as those of a digger. They are not drawn, so give them
-   * a model. At most 16.
+   * a model. At most 40.
    */
   colliders?: Collider[];
   /** Triangle meshes to draw. */

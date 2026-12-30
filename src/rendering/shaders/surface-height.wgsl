@@ -15,11 +15,14 @@ fn vertexMain(
   @builtin(vertex_index) vertex: u32,
   @builtin(instance_index) instance: u32,
 ) -> HeightVertex {
-  let index = visible[instance];
+  let entry = visible[instance];
+  let index = entry & INDEX_MASK;
   let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
   let center = particlePosition(index) * frame.cellSize + frame.tankMin;
   // Flying grains would throw shadows as thick as walls.
-  let radius = select(0.0, frame.particleRadius, particleDensity(index) > 0.35);
+  // The pieces of a particle are all in the same place here, so one is enough.
+  let isDrawn = particleDensity(index) > 0.35 && entry >> PIECE_SHIFT <= 1u;
+  let radius = select(0.0, frame.particleRadius, isDrawn);
   let place = center.xz + corner * radius - frame.windowMin;
   let uv = place / (frame.windowMax - frame.windowMin);
   // Higher is nearer, so the depth test keeps the top layer.

@@ -1,0 +1,78 @@
+/** Which wheels of a machine steer. */
+export interface Axles {
+  /** Metres from the middle of the machine to each of them. */
+  readonly at: readonly number[];
+  readonly steers: readonly boolean[];
+  /** The point on the machine that does not slip sideways: between those that do not steer. */
+  readonly pivot: number;
+}
+
+export interface SteeringLimits {
+  /** 1/m of the tightest bend. */
+  readonly curvature?: number;
+  /** Radians per second at most. */
+  readonly turnRate: number;
+  /** m/s² sideways that the driver asks of the wheels at most. */
+  readonly grip?: number;
+  /** Radians that a tyre has to point into a bend before it holds sideways with all of its grip. */
+  readonly slip?: number;
+}
+
+const TYRE_SLIP = 0.09;
+
+/** 1/m of the tightest bend that a driver steers for at so many m/s. */
+export function tightestBend(
+  { at, pivot }: Axles,
+  { curvature = Infinity, turnRate, grip = Infinity, slip = TYRE_SLIP }: SteeringLimits,
+  pace: number,
+): number {
+  const reach = Math.max(...at.map((x) => Math.abs(x - pivot)));
+  return Math.min(curvature, turnRate / pace, grip / pace ** 2 + slip / reach);
+}
+
+/** Radians between the way that a tyre points and the way it goes, from which it only ploughs. */
+const PLOUGHING = 0.25;
+/** Share of a slide that the wheels turn back into, as the castor of a front axle makes them do. */
+const CASTOR = 1.2;
+/** Radians of it that are normal in a bend. */
+const EASY_SLIDE = 0.06;
+/** m/s below which the wheels may be turned all the way anyhow, and from which they may not. */
+const CREEPING = 1;
+const ROLLING = 3;
+
+/** How a machine moves over the ground, seen from itself: m/s ahead and to the left, and radians per second. */
+export interface Motion {
+  readonly ahead: number;
+  readonly aside: number;
+  readonly turning: number;
+}
+
+/**
+ * 1/m of the bend that a driver holds who wants another one, but feels when the front tyres let go. In loose
+ * ground they stop biting early, and turning them further would only slow the machine down. When the tail
+ * slides, the wheels turn back into it.
+ */
+export function feltBend({ at, steers, pivot }: Axles, wanted: number, motion: Motion): number {
+  const front = Math.max(...at.filter((_, i) => steers[i]));
+  const going = Math.atan2(motion.aside + motion.turning * front, Math.max(motion.ahead, 0.1));
+  const slow = Math.min(Math.max((ROLLING - motion.ahead) / (ROLLING - CREEPING), 0), 1);
+  const slip = PLOUGHING + slow * Math.PI;
+  const reach = front - pivot;
+  const slide = motion.ahead > ROLLING ? Math.atan2(motion.aside, motion.ahead) : 0;
+  const tooFar = Math.min(Math.max(Math.abs(slide) - EASY_SLIDE, 0), 0.6);
+  const angle = Math.atan(wanted * reach) + CASTOR * Math.sign(slide) * tooFar;
+  const held = Math.min(Math.max(angle, going - slip), going + slip);
+  // No joint turns any further than that.
+  return Math.tan(Math.min(Math.max(held, -1), 1)) / reach;
+}
+
+/**
+ * Radians that the wheels on each axle are turned to the left for a bend of so many 1/m, for wheels that are
+ * `right` metres right of the middle. Those on the inside turn further, as their circle is smaller.
+ */
+export const steeringAngles = (
+  { at, steers, pivot }: Axles,
+  bend: number,
+  right = 0,
+): readonly number[] =>
+  at.map((x, i) => (steers[i] ? Math.atan((bend * (x - pivot)) / (1 + bend * right)) : 0));

@@ -17,6 +17,8 @@
 // Seconds over which the loads that are read back are averaged.
 const LOAD_SECONDS = 0.05;
 const CONTACT_ROUNDS = 3;
+// Invocations that share the work on one body.
+const WORKERS = 32u;
 // Share per substep of an overlap with the ground that is pushed out, and the most of it in cells.
 const PUSH_OUT = 0.1;
 const MAX_PUSH_OUT = 0.03;
@@ -41,12 +43,17 @@ var<private> center: vec3f;
 var<private> velocity: vec3f;
 var<private> spin: vec3f;
 var<private> orientation: vec4f;
+// Of the body, in world directions.
+var<private> inverseMass: f32;
+var<private> inverseInertia: mat3x3f;
 // Speeds that each part has within the body, in world directions.
 var<private> partVelocity: array<vec3f, MAX_COLLIDERS>;
 var<private> partSpin: array<vec3f, MAX_COLLIDERS>;
 // Slots of the solids that this body is made of.
 var<private> parts: array<u32, MAX_COLLIDERS>;
 var<private> partCount: u32;
+// Places of its wheels and tracks that could touch the ground.
+var<private> contactCount: u32;
 var<private> forces: array<vec3f, MAX_COLLIDERS>;
 var<private> torques: array<vec3f, MAX_COLLIDERS>;
 
@@ -58,9 +65,19 @@ fn turn(rotation: vec4f, by: vec3f) -> vec4f {
   return normalize(rotation + 0.5 * multiply(vec4f(by, 0.0), rotation));
 }
 
-fn applyInverseInertia(body: u32, torque: vec3f) -> vec3f {
-  let own = unrotate(orientation, torque);
-  return rotate(orientation, bodies[body].inverseInertia * own);
+// Reads what stays the same during a substep, since every contact needs it a few times.
+fn weighBody(body: u32) {
+  inverseMass = bodies[body].inverseMass;
+  let own = bodies[body].inverseInertia;
+  for (var axis = 0u; axis < 3u; axis++) {
+    var along = vec3f(0.0);
+    along[axis] = 1.0;
+    inverseInertia[axis] = rotate(orientation, own * unrotate(orientation, along));
+  }
+}
+
+fn applyInverseInertia(torque: vec3f) -> vec3f {
+  return inverseInertia * torque;
 }
 
 fn heightOf(column: vec2u, digs: bool) -> f32 {
@@ -111,7 +128,7 @@ fn roadNormal(point: vec3f, height: f32, canClimb: bool) -> vec3f {
 }
 
 // Stops one point of a part at a surface that does not move, with friction.
-fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
+fn stopAt(part: u32, point: vec3f, normal: vec3f, depth: f32) {
   if (depth <= 0.0) {
     return;
   }
@@ -120,10 +137,9 @@ fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
   let surface = beltVelocity(attachments[part].belt, colliders[part].rotation, -normal);
   let moving = velocity + cross(spin, arm) + partVelocity[part] +
     cross(partSpin[part], point - partCenter) + surface;
-  let inverseMass = bodies[body].inverseMass;
 
   let across = cross(arm, normal);
-  let give = inverseMass + dot(across, applyInverseInertia(body, across));
+  let give = inverseMass + dot(across, applyInverseInertia(across));
   let share = select(PUSH_OUT, min(params.timeStep / EASE_SECONDS, PUSH_OUT), attachments[part].rolls == 1u);
   let wanted = min(depth * share, MAX_PUSH_OUT);
   let push = max(wanted - dot(moving, normal), 0.0) / give;
@@ -134,17 +150,17 @@ fn stopAt(body: u32, part: u32, point: vec3f, normal: vec3f, depth: f32) {
   if (speed > 1e-7) {
     let direction = along / speed;
     let lever = cross(arm, direction);
-    let giveAlong = inverseMass + dot(lever, applyInverseInertia(body, lever));
+    let giveAlong = inverseMass + dot(lever, applyInverseInertia(lever));
     impulse -= direction * min(speed / giveAlong, GROUND_FRICTION * push);
   }
   velocity += impulse * inverseMass;
-  spin += applyInverseInertia(body, cross(arm, impulse));
+  spin += applyInverseInertia(cross(arm, impulse));
   forces[part] += impulse;
   torques[part] += cross(point - partCenter, impulse);
 }
 
 // The solid ground below the grains, and the walls of the tank.
-fn standOnGround(body: u32, part: u32) {
+fn standOnGround(part: u32) {
   // Wheels on springs do that by themselves, unless the machine lies on its side.
   if (isSprung(part) && up.y > 0.5) {
     return;
@@ -189,7 +205,7 @@ fn standOnGround(body: u32, part: u32) {
         normal[axis] = select(-1.0, 1.0, isLow);
         depth = select(point[axis] - size[axis], -point[axis], isLow);
       }
-      stopAt(body, part, point, normal, depth);
+      stopAt(part, point, normal, depth);
     }
   }
 }
@@ -237,13 +253,15 @@ fn isBodyCovered(position: vec3f) -> bool {
     isCovered(cellAt(position - margin.yyx)) && isCovered(cellAt(position + margin.yyx));
 }
 
-fn moveBody(body: u32) {
-  let massOffset = bodies[body].centerOfMass;
+fn readBody(body: u32) {
   orientation = bodies[body].rotation;
-  center = bodies[body].position + rotate(orientation, massOffset);
+  center = bodies[body].position + rotate(orientation, bodies[body].centerOfMass);
   velocity = bodies[body].velocity;
   spin = bodies[body].spin;
+  weighBody(body);
+}
 
+fn moveBody(body: u32) {
   var force = bodies[body].push;
   var torque = bodies[body].twist;
   for (var n = 0u; n < partCount; n++) {
@@ -252,14 +270,14 @@ fn moveBody(body: u32) {
     torque += torques[i] + cross(colliders[i].center - center, forces[i]);
     advancePart(i);
   }
-  velocity += force * bodies[body].inverseMass + params.gravity;
-  spin += applyInverseInertia(body, torque);
+  velocity += force * inverseMass + params.gravity;
+  spin += applyInverseInertia(torque);
 
-  standOnSoil(body);
+  standOnSoil();
   for (var round = 0; round < CONTACT_ROUNDS; round++) {
     for (var n = 0u; n < partCount; n++) {
       let i = parts[n];
-      standOnGround(body, i);
+      standOnGround(i);
     }
   }
   velocity *= min(1.0, MAX_BODY_SPEED / max(length(velocity), 1e-9));
@@ -267,7 +285,7 @@ fn moveBody(body: u32) {
 
   center += velocity;
   orientation = turn(orientation, spin);
-  let position = center - rotate(orientation, massOffset);
+  let position = center - rotate(orientation, bodies[body].centerOfMass);
   bodies[body].position = position;
   bodies[body].rotation = orientation;
   bodies[body].velocity = velocity;
@@ -311,24 +329,45 @@ fn takePartsAlong(position: vec3f) {
   }
 }
 
-// Bodies do not touch each other here, so each has its own workgroup.
-@compute @workgroup_size(1)
-fn main(@builtin(workgroup_id) id: vec3u) {
+// Bodies do not touch each other here, so each has its own workgroup. Finding what it stands on is work for
+// all of its invocations. The first one does the rest, since every contact depends on those before.
+@compute @workgroup_size(WORKERS)
+fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) invocation: u32) {
   let body = id.x;
+  for (var i = 0u; i < MAX_COLLIDERS; i++) {
+    if (attachments[i].body == body + 1u) {
+      parts[partCount] = i;
+      partCount++;
+    }
+  }
+  let isFree = bodies[body].inverseMass > 0.0 && isBodyCovered(bodies[body].position);
+  if (isFree) {
+    readBody(body);
+    prepareContacts(body, invocation);
+  }
+  // The others still read what the first one changes.
+  storageBarrier();
+  workgroupBarrier();
+  if (invocation == 0u) {
+    updateBody(body, isFree);
+  }
+  workgroupBarrier();
+  if (isFree) {
+    keepContacts(body, invocation);
+  }
+}
+
+fn updateBody(body: u32, isFree: bool) {
   // The first one also measures the solids that belong to no body.
   let loose = select(body + 1u, 0u, body == 0u);
   for (var i = 0u; i < MAX_COLLIDERS; i++) {
     let owner = attachments[i].body;
-    if (owner == body + 1u) {
-      parts[partCount] = i;
-      partCount++;
-    }
     if (attachments[i].measured == 1u && (owner == body + 1u || owner == loose)) {
       forces[i] = takeForce(i);
       torques[i] = takeTorque(i) * colliders[i].radius;
     }
   }
-  if (bodies[body].inverseMass > 0.0 && isBodyCovered(bodies[body].position)) {
+  if (isFree) {
     moveBody(body);
   } else if (bodies[body].guided == 1u) {
     guideBody(body);

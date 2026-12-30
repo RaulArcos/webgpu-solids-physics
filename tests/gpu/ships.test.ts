@@ -1,23 +1,14 @@
 import { expect, it } from 'vitest';
 import { Barge, type Helm } from '../../demos/coast/barge';
-import { Ship, SHIPS, type ShipName } from '../../demos/testzone/ships';
-import {
-  DEPTH,
-  exposure,
-  SEA_LEVEL,
-  surface,
-  terrainAt,
-  WORLD,
-  ZONE_SOILS,
-} from '../../demos/testzone/zone';
+import { Ship, SHIPS, type ShipName } from '../../demos/vehicles/ships';
 import { rotateVector } from '../../src/math/quaternion';
 import { createTank } from './coupled-harness';
 import { device } from './harness';
+import { AT_SEA, DEPTH, exposure, SEA_LEVEL, SOILS, surface, terrainAt, WORLD } from './open-sea';
 
 /** What the water engine takes on all solids together. */
 const MOST_MACHINES = 64;
 const CELL = 0.3;
-const OPEN_SEA = [-60, -130] as const;
 const SEA = { level: SEA_LEVEL, ground: surface };
 
 it('has no more propellers and fins than the water engine takes', () => {
@@ -35,14 +26,14 @@ async function sail(
   course: readonly (Helm & { until: number })[],
   spray = false,
 ): Promise<Ship> {
-  const ship = new Ship({ ...SHIPS[name], berth: OPEN_SEA }, SEA);
+  const ship = new Ship({ ...SHIPS[name], berth: AT_SEA }, SEA);
   const window = { width: 44, depth: 26 };
   const tank = await createTank(
     {
       tank: { width: 80, height: 7.5, depth: 70 },
       endless: true,
       seabed: { ...WORLD, height: surface, exposure },
-      detailArea: { ...window, center: OPEN_SEA },
+      detailArea: { ...window, center: AT_SEA },
       fill: SEA_LEVEL / 7.5,
       particles: (window.width * window.depth * SEA_LEVEL * 4) / CELL ** 3,
       colliders: [ship.collider],
@@ -51,7 +42,7 @@ async function sail(
     },
     {
       world: WORLD,
-      materials: ZONE_SOILS,
+      materials: SOILS,
       material: 'topsoil',
       terrain: { at: terrainAt, seaLevel: SEA_LEVEL, depth: DEPTH },
       performance: { stepHeight: 'tank' },
@@ -97,13 +88,13 @@ it.skipIf(!device)('turns a ship on the spot with propellers on both sides', asy
 it.skipIf(!device)('pushes a fireboat back with its own jet', async () => {
   const push = async (spray: boolean) => {
     const boat = await sail('fireboat', [{ throttle: 0.001, rudder: 0, until: 4 }], spray);
-    return boat.position[0] - OPEN_SEA[0];
+    return boat.position[0] - AT_SEA[0];
   };
   expect(await push(true)).toBeLessThan((await push(false)) - 0.5);
 });
 
 // Nothing holds the bow down or up but the water and where the weight is.
-it.skipIf(!device).each(['frigate', 'hopper'] as const)(
+it.skipIf(!device).each(['frigate', 'hopper', 'catamaran'] as const)(
   'keeps the %s level at speed',
   async (name) => {
     const ship = await sail(name, [{ throttle: 1, rudder: 0, until: 7 }]);

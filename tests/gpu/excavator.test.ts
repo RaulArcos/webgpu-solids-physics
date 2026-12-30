@@ -4,19 +4,9 @@ import { Excavator, LEVERS_AT_REST } from '../../demos/excavator/excavator';
 import type { Joints } from '../../demos/excavator/geometry';
 import { Skip } from '../../demos/excavator/skip';
 import { DIG_DEPTH, groundLevel, LAYERS, SKIP, SOILS, START } from '../../demos/excavator/terrain';
-import {
-  DEPTH,
-  exposure,
-  onSurface,
-  PLACES,
-  SEA_LEVEL,
-  surface,
-  terrainAt,
-  WORLD,
-  ZONE_SOILS,
-} from '../../demos/testzone/zone';
 import { createTank } from './coupled-harness';
 import { createSimulation, device, readParticles, run, syncColliders } from './harness';
+import * as sea from './open-sea';
 
 const TANK = { width: 15, height: 6.5, depth: 15 };
 const FRAME = 1 / 60;
@@ -73,25 +63,25 @@ describe.skipIf(!device)('the excavator', () => {
   });
 
   it('fills its bucket on land that can be dug everywhere', { timeout: 60_000 }, async () => {
-    const [place] = PLACES.dirt;
-    const excavator = new Excavator(onSurface(place));
+    const place = sea.ON_LAND;
+    const excavator = new Excavator([place[0], sea.surface(...place), place[1]]);
     const window = { width: 20, depth: 16 };
     const cell = 0.25;
     const tank = await createTank(
       {
         tank: { width: 80, height: 7.5, depth: 70 },
         endless: true,
-        seabed: { ...WORLD, height: surface, exposure },
+        seabed: { ...sea.WORLD, height: sea.surface, exposure: sea.exposure },
         detailArea: { ...window, center: place },
-        fill: SEA_LEVEL / 7.5,
-        particles: (window.width * window.depth * SEA_LEVEL * 4) / cell ** 3,
+        fill: sea.SEA_LEVEL / 7.5,
+        particles: (window.width * window.depth * sea.SEA_LEVEL * 4) / cell ** 3,
         performance: { maxWaterDepth: 2.6 },
       },
       {
-        world: WORLD,
-        materials: ZONE_SOILS,
+        world: sea.WORLD,
+        materials: sea.SOILS,
         material: 'topsoil',
-        terrain: { at: terrainAt, seaLevel: SEA_LEVEL, depth: DEPTH, give: 0.12 },
+        terrain: { at: sea.terrainAt, seaLevel: sea.SEA_LEVEL, depth: sea.DEPTH, give: 0.12 },
         colliders: [...excavator.colliders],
         performance: { stepHeight: 'tank' },
       },

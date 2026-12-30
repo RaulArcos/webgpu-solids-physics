@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { Place } from '../../demos/island/shapes';
+import type { Place } from '../../demos/shared/shapes';
 import { OFFROAD } from '../../demos/offroad/course';
 import { createTank } from './coupled-harness';
 import { device } from './harness';
@@ -8,10 +8,10 @@ const CELL = 0.27;
 const SPEED = 14;
 /** Along the bank of the inlet and back. */
 const WAY: readonly Place[] = [
-  [-45, -50],
-  [-95, -62],
-  [-60, -52],
-  [-30, -42],
+  [-36, -39],
+  [-78, -52],
+  [-48, -42],
+  [-22, -34],
 ];
 
 it.skipIf(!device)(

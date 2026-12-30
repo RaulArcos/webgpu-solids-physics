@@ -19,6 +19,7 @@ const KEYS: Readonly<Record<string, string>> = {
   KeyF: 'stick-',
   KeyQ: 'bucket-',
   KeyE: 'bucket+',
+  Space: 'brake+',
 };
 /** Sticks hardly ever rest exactly in the middle. */
 const DEAD_ZONE = 0.12;
@@ -74,6 +75,7 @@ export class Operator {
       levers.bucket += axis(2);
       levers.boom += axis(3);
       levers.drive += button(7) - button(6) + button(12) - button(13);
+      levers.brake += button(0);
       levers.steer += button(4) - button(5) + button(14) - button(15);
     }
     for (const lever of Object.keys(levers) as Lever[]) {

@@ -33,10 +33,13 @@ export interface Levers extends Joints {
   drive: number;
   /** To the left. */
   steer: number;
+  /** The handbrake, for those that have one. */
+  brake: number;
 }
 export const LEVERS_AT_REST: Levers = {
   drive: 0,
   steer: 0,
+  brake: 0,
   swing: 0,
   boom: 0,
   stick: 0,

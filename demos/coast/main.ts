@@ -12,6 +12,7 @@ import { Excavator, LEVERS_AT_REST } from '../excavator/excavator';
 import { BUCKET_SIZE, TRACK } from '../excavator/geometry';
 import { ExcavatorLooks } from '../excavator/looks';
 import { Operator } from '../excavator/operator';
+import { connectApplyButton } from '../shared/apply-button';
 import { isPhone } from '../shared/device-speed';
 import { Barge } from './barge';
 import controls from './controls.html?raw';
@@ -393,7 +394,6 @@ languageButton.addEventListener('click', () => {
   switchLanguage();
   nameLanguageButton();
 });
-detailSelect.addEventListener('change', () => void start(detailSelect.value as Detail));
 canvas.addEventListener('pointerdown', () => {
   if (coast) coast.goal = null;
 });
@@ -421,4 +421,7 @@ if (isPhone) find<HTMLDetailsElement>('.panel').open = false;
 const asked = new URLSearchParams(location.search).get('detail');
 const detail = asked && asked in CELL_SIZE ? (asked as Detail) : await guessDetail();
 detailSelect.value = detail;
+connectApplyButton(find<HTMLButtonElement>('[data-apply]'), [detailSelect], () => {
+  void start(detailSelect.value as Detail);
+});
 await start(detail);

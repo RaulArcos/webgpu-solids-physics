@@ -7,25 +7,26 @@ import {
   mix,
   noise,
   smoothstep,
-  toLine,
   toRectangle,
   type Place,
-} from '../island/shapes';
-import { Lap } from '../testzone/lap';
-import type { Level } from '../testzone/level';
-import { ZONE_SOILS } from '../testzone/zone';
+} from '../shared/shapes';
+import { Lap } from './lap';
+import type { Level } from './level';
+import { bowl, kicker, landing, Ramps } from './ramps';
+import { LAND_SOILS } from './soils';
 
-const WORLD = { width: 310, depth: 270 } as const;
+/** Metres of all of it. Around the island there is sea for ships of any size. */
+const WORLD = { width: 304, depth: 274 } as const;
 const HEIGHT = 9.5;
 const SEA_LEVEL = 1.7;
 const DEPTH = 1.6;
 const LAND = 3;
 
 const SOILS: Readonly<Record<string, MaterialOptions>> = {
-  topsoil: ZONE_SOILS.topsoil!,
-  sand: ZONE_SOILS.sand!,
-  gravel: ZONE_SOILS.gravel!,
-  mud: ZONE_SOILS.mud!,
+  topsoil: LAND_SOILS.topsoil!,
+  sand: LAND_SOILS.sand!,
+  gravel: LAND_SOILS.gravel!,
+  mud: LAND_SOILS.mud!,
   packed: { ...COAST_SOILS.packed!, color: '#8a7155' },
   rock: {
     base: 'gravel',
@@ -34,31 +35,36 @@ const SOILS: Readonly<Record<string, MaterialOptions>> = {
     cohesion: 90_000,
     dampCohesion: 90_000,
   },
-  grass: ZONE_SOILS.grass!,
-  asphalt: ZONE_SOILS.asphalt!,
+  grass: LAND_SOILS.grass!,
+  asphalt: LAND_SOILS.asphalt!,
 };
 
+/** Of both fords: 0.8 m below the sea, which wheels go through and a dinghy floats over. */
+const FORD = SEA_LEVEL - 0.8;
 /** The course: x, z and height, in the order one drives. It starts with a road and goes on as a dirt track. */
-const ROAD_END = 6;
+const ROAD_END = 8;
 const STATIONS: readonly (readonly [x: number, z: number, height: number])[] = [
-  [-70, 80, 3],
-  [-20, 85, 3],
-  [40, 82, 3.2],
-  [86, 64, 3.7],
-  [103, 26, 4.6],
-  [92, -14, 5.6],
-  [62, -32, 6.7],
+  [-56, 64, 3],
+  [-16, 68, 3],
+  [6, 69, 2.9],
+  // Where the river goes over the road.
+  [31, 67, FORD],
+  [54, 60, 3.2],
+  [70, 47, 3.7],
+  [82, 21, 4.6],
+  [74, -11, 5.6],
+  [50, -26, 6.7],
   // Over the hill.
-  [34, -12, 8.1],
-  [8, -24, 6.8],
-  [-4, -52, 4.5],
-  [-30, -73, 3.1],
-  [-64, -71, 2.7],
-  // Through the water.
-  [-86, -45, 1.32],
-  [-101, -14, 2.8],
-  [-105, 26, 3.3],
-  [-98, 62, 3],
+  [27, -10, 8.1],
+  [6, -19, 6.8],
+  [-3, -42, 4.5],
+  [-24, -58, 3.1],
+  [-51, -57, 2.7],
+  // Through the arm of the sea.
+  [-69, -36, FORD],
+  [-81, -11, 2.8],
+  [-84, 21, 3.3],
+  [-78, 50, 3],
 ];
 const ROAD_WIDTH = 8;
 const TRACK_WIDTH = 6.5;
@@ -69,7 +75,7 @@ export const COURSE: readonly Place[] = LOOP.map(([x, z]) => [x, z]);
 /** The road also goes on for a while behind the start. */
 const ROAD = [
   ...curve([STATIONS.at(-1)!, ...STATIONS.slice(0, ROAD_END), STATIONS[ROAD_END]!], false),
-].filter(([x, z]) => !(x > 88 && z < -16) && (x > 0 || z > 63) && z > -20);
+].filter(([x, z]) => !(x > 70 && z < -13) && (x > 0 || z > 50) && z > -16);
 
 interface Found {
   readonly distance: number;
@@ -81,14 +87,16 @@ const keyOf = (i: number, j: number) => i * 1000 + j;
 /** Looks up which points of a line are near a place, since the ground is asked for at many of them. */
 class Near {
   static readonly #cell = 10;
-  /** Metres from the line up to which it is found. */
-  static readonly reach = 26;
   readonly #cells = new Map<number, number[]>();
   /** The ground asks for the same place a few times in a row. */
   #last = { x: NaN, z: NaN, found: null as Found | null };
 
-  constructor(readonly line: readonly (readonly [number, number, number])[]) {
-    const span = Math.ceil(Near.reach / Near.#cell);
+  /** `reach` is how many metres from the line it is found. */
+  constructor(
+    readonly line: readonly (readonly [number, number, number])[],
+    readonly reach: number,
+  ) {
+    const span = Math.ceil(reach / Near.#cell);
     line.forEach(([x, z], index) => {
       const [i, j] = [Math.floor(x / Near.#cell), Math.floor(z / Near.#cell)];
       for (let di = -span; di <= span; di++) {
@@ -128,39 +136,65 @@ class Near {
         height = mix(a[2], b[2], share);
       }
     }
-    return nearest < Near.reach ? { distance: nearest, height } : null;
+    return nearest < this.reach ? { distance: nearest, height } : null;
   }
 }
 
-const track = new Near(LOOP);
-const road = new Near(ROAD);
+const COURSE_REACH = 26;
+const track = new Near(LOOP, COURSE_REACH);
+const road = new Near(ROAD, COURSE_REACH);
 
-/** An arm of the sea that the track goes through, and the pond at its end. */
-const INLET: readonly Place[] = curve(
-  [
-    [-160, -66],
-    [-120, -56],
-    [-86, -45],
-    [-62, -36],
-    [-44, -26],
-  ],
-  false,
+/** An arm of the sea in the west that ends in a lake, and the river from there to the sea in the south. */
+/** Further away, their banks are higher than any hill. */
+const BANK_REACH = 45;
+const inlet = new Near(
+  curve(
+    [
+      [-160, -57, 0],
+      [-96, -45, 0],
+      [-69, -36, 0],
+      [-48, -28, 0],
+      [-32, -18, 0],
+    ],
+    false,
+  ),
+  BANK_REACH,
 );
-const POND = { x: -36, z: -20, radius: 15 } as const;
+const river = new Near(
+  curve(
+    [
+      [-28, -14, 0],
+      [-9, -3, 0],
+      [12, 5, 0],
+      [23, 20, 0],
+      [27, 42, 0],
+      [31, 67, 0],
+      [38, 90, 0],
+      [44, 145, 0],
+    ],
+    false,
+  ),
+  BANK_REACH,
+);
+const LAKE = { x: -28, z: -16, radius: 14 } as const;
+/** Metres from the middle of an arm to its banks. */
+const ARM = { inlet: 7, river: 6 } as const;
+/** Height of the ground below them. */
+const RIVERBED = 0.12;
 
-/** Metres from the water of the inlet, negative in it. */
+/** Metres from the water on the island, negative in it. */
 const toInlet = (x: number, z: number) =>
   Math.min(
-    // Nowhere else does it matter how far away it is.
-    x > 20 || z > 30 ? Infinity : toLine(x, z, INLET).distance - 7 - 1.2 * noise(x, z, 8),
-    Math.hypot(x - POND.x, z - POND.z) - POND.radius,
+    (inlet.at(x, z)?.distance ?? Infinity) - ARM.inlet - 1.2 * noise(x, z, 8),
+    (river.at(x, z)?.distance ?? Infinity) - ARM.river - 1.2 * noise(x, z, 8),
+    Math.hypot(x - LAKE.x, z - LAKE.z) - LAKE.radius,
   );
 
 /** Roughly the metres from the shore of the island, negative at sea. */
 function inland(x: number, z: number): number {
-  const corner = 70;
-  const px = Math.abs(x) - 128 + corner;
-  const pz = Math.abs(z) - 108 + corner;
+  const corner = 56;
+  const px = Math.abs(x) - 102 + corner;
+  const pz = Math.abs(z) - 87 + corner;
   const outside =
     Math.hypot(Math.max(px, 0), Math.max(pz, 0)) + Math.min(Math.max(px, pz), 0) - corner;
   return 5 * noise(x, z, 40) + 2 * noise(x, z, 14) - outside;
@@ -183,9 +217,9 @@ function table(x: number, from: number, up: number, flat: number, down: number, 
 
 const stones = (() => {
   const random = createRandom(7);
-  return Array.from({ length: 46 }, () => ({
-    x: mix(-74, -46, random()),
-    z: mix(18, 32, random()),
+  return Array.from({ length: 34 }, () => ({
+    x: mix(-59, -37, random()),
+    z: mix(14.5, 25.5, random()),
     radius: mix(0.7, 1.5, random()),
     height: mix(0.12, 0.42, random()),
   }));
@@ -194,27 +228,40 @@ const stones = (() => {
 const FIELDS: Readonly<Record<string, Field>> = {
   jumps: {
     material: 'packed',
-    min: [-72, 52],
-    max: [26, 60],
-    relief: (x) => table(x, -58, 7, 3, 9, 0.7) + table(x, -22, 10, 0.5, 14, 1.35),
+    min: [-60, 41],
+    max: [15, 48.5],
+    relief: (x) => table(x, -47, 7, 3, 9, 0.7) + table(x, -18, 10, 0.5, 14, 1.35),
+  },
+  // To pick up speed for the jump over the river.
+  runway: {
+    material: 'packed',
+    min: [-60, 50.5],
+    max: [9, 57.5],
+    relief: () => 0,
+  },
+  stunts: {
+    material: 'packed',
+    min: [10, -76],
+    max: [64, -43],
+    relief: () => 0,
   },
   washboard: {
     material: 'packed',
-    min: [-76, 40],
-    max: [-38, 47],
+    min: [-61, 31],
+    max: [-31, 37.5],
     relief: (x) => 0.08 * (1 - Math.cos((2 * Math.PI * x) / 2.6)),
   },
   // Lifts one wheel after the other.
   humps: {
     material: 'packed',
-    min: [-28, 40],
-    max: [8, 47],
-    relief: (x, z) => 0.24 * (1 + Math.sin((2 * Math.PI * x) / 6 + (z > 43.5 ? Math.PI : 0))),
+    min: [-24, 31],
+    max: [7, 37.5],
+    relief: (x, z) => 0.24 * (1 + Math.sin((2 * Math.PI * x) / 6 + (z > 34.25 ? Math.PI : 0))),
   },
   rocks: {
     material: 'rock',
-    min: [-76, 16],
-    max: [-44, 34],
+    min: [-61, 13],
+    max: [-35, 27],
     relief: (x, z) =>
       stones.reduce(
         (top, stone) =>
@@ -227,23 +274,48 @@ const FIELDS: Readonly<Record<string, Field>> = {
   },
   mud: {
     material: 'mud',
-    min: [-32, 16],
-    max: [4, 32],
+    min: [-27, 13],
+    max: [3, 27],
     relief: (x, z) => -0.4 + 0.15 * noise(x, z, 6),
   },
   dunes: {
     material: 'sand',
-    min: [-90, -16],
-    max: [-52, 10],
+    min: [-73, -13],
+    max: [-45, 8],
     relief: (x, z) => 0.7 + 1.1 * noise(x + 0.4 * z, z * 0.7, 12),
   },
   works: {
     material: 'gravel',
-    min: [46, 28],
-    max: [82, 48],
-    relief: (x, z) => 1.8 * smoothstep(1, 0.1, Math.hypot(x - 72, z - 38) / 8),
+    min: [40, 21],
+    max: [68, 39],
+    relief: (x, z) => 1.8 * smoothstep(1, 0.1, Math.hypot(x - 59, z - 30) / 8),
   },
 };
+
+/** Of the halfpipe and of the wall at the end of the stunts: 60 degrees at the top. */
+const PIPE = bowl(4, 3.5);
+const WALL = bowl(5, 4.5);
+const PIPE_WIDTH = 13;
+
+const RAMPS = new Ramps(
+  [
+    // Over the river, and down again on the other side.
+    { min: [8, 51], max: [20.5, 57], rise: kicker(12.5, 2.3) },
+    { min: [36, 50], max: [49.5, 58], rise: landing(13.5, 1.3) },
+    // The same, but small and over dry ground.
+    { min: [22, -51.5], max: [28.5, -46.5], rise: kicker(6.5, 1.2) },
+    { min: [36, -52], max: [45, -46], rise: landing(9, 1.1) },
+    // A halfpipe, four metres wide at its bottom.
+    {
+      min: [18, -72],
+      max: [46, -72 + PIPE_WIDTH],
+      rise: (_, across) => PIPE(Math.abs(across - PIPE_WIDTH / 2) - 2),
+    },
+    // A wall to turn around on.
+    { min: [55, -73], max: [61.5, -46], rise: (along) => WALL(along - 1) },
+  ],
+  LAND,
+);
 
 function fieldAt(x: number, z: number): Field | undefined {
   return Object.values(FIELDS).find(
@@ -251,13 +323,13 @@ function fieldAt(x: number, z: number): Field | undefined {
   );
 }
 
-const HILL = { x: 38, z: -18, radius: 52, height: 4.9 } as const;
+const HILL = { x: 30, z: -14, radius: 42, height: 4.9 } as const;
 
 /** Without the course and the fields. */
 function nature(x: number, z: number): number {
   const shore = inland(x, z);
-  // The banks go down to the water of the inlet, and on below it.
-  const bank = Math.max(SEA_LEVEL + 0.12 + toInlet(x, z) * 0.26, 0.25);
+  // The banks go down to the water, and on below it.
+  const bank = Math.max(SEA_LEVEL + 0.12 + toInlet(x, z) * 0.26, RIVERBED);
   if (shore < 0) return Math.max(Math.min(SEA_LEVEL + shore * 0.09, bank), 0.08);
   const hill =
     HILL.height * smoothstep(1, 0.05, Math.hypot(x - HILL.x, (z - HILL.z) * 1.1) / HILL.radius);
@@ -267,6 +339,8 @@ function nature(x: number, z: number): number {
 }
 
 function surface(x: number, z: number): number {
+  const wood = RAMPS.heightAt(x, z);
+  if (wood !== null) return wood;
   let height = nature(x, z);
   const field = fieldAt(x, z);
   if (field) {
@@ -278,7 +352,7 @@ function surface(x: number, z: number): number {
   // Worn by those who came before, but not where it is paved.
   const paved = road.at(x, z)?.distance ?? Infinity;
   const worn = smoothstep(ROAD_WIDTH, ROAD_WIDTH + 12, paved) * 0.13 * noise(x, z, 5);
-  const half = mix(ROAD_WIDTH, TRACK_WIDTH, smoothstep(ROAD_WIDTH, Near.reach, paved)) / 2;
+  const half = mix(ROAD_WIDTH, TRACK_WIDTH, smoothstep(ROAD_WIDTH, COURSE_REACH, paved)) / 2;
   const gap = Math.max(course.distance - half, 0);
   return mix(course.height + worn, height, smoothstep(0.3, 13, gap));
 }
@@ -289,14 +363,15 @@ function terrainAt(x: number, z: number): TerrainPoint {
   const isTrack = (track.at(x, z)?.distance ?? Infinity) < TRACK_WIDTH / 2 + 0.4 * noise(x, z, 3);
   const isShore = height < SEA_LEVEL + 0.5 + 0.12 * noise(x, z, 5);
   const field = fieldAt(x, z);
-  const own = isTrack ? 'packed' : field?.material;
+  const isWood = RAMPS.heightAt(x, z) !== null;
+  const own = isTrack || isWood ? 'packed' : field?.material;
   const material = own ?? (isShore ? 'sand' : 'topsoil');
   return {
     height,
-    bed: gap < 0 ? height : Math.max(height - DEPTH, 0),
+    bed: gap < 0 || isWood ? height : Math.max(height - DEPTH, 0),
     material,
     cover: own || isShore ? material : 'grass',
-    ...(gap < Near.reach && { toPavement: gap }),
+    ...(gap < COURSE_REACH && { toPavement: gap }),
     exposure: exposure(x, z),
   };
 }
@@ -314,29 +389,35 @@ export const OFFROAD: Level = {
   terrainAt,
   exposure,
   places: {
-    startLine: [[-77, 80], [-77, 80], 0],
-    jumps: [[-68, 56], [-68, 56], 0],
-    washboard: [[-79, 43.5], [-79, 43.5], 0],
-    humps: [[-32, 43.5], [-32, 43.5], 0],
-    rocks: [[-80, 25], [-80, 25], 0],
-    mud: [[-37, 24], [-37, 24], 0],
-    dunes: [[-94, -3], [-94, -3], 0],
-    hill: [[96, -4], [96, -4], (100 * Math.PI) / 180],
-    ford: [[-70, -65], [-70, -65], (218 * Math.PI) / 180],
-    works: [[48, 38], [48, 38], 0],
+    startLine: [[-61, 63], [-61, 63], 0],
+    jumps: [[-57, 44.7], [-57, 44.7], 0],
+    washboard: [[-64, 34.2], [-64, 34.2], 0],
+    humps: [[-28, 34.2], [-28, 34.2], 0],
+    rocks: [[-65, 20], [-65, 20], 0],
+    mud: [[-31, 20], [-31, 20], 0],
+    dunes: [[-76, -2], [-76, -2], 0],
+    hill: [[77, -3], [77, -3], (100 * Math.PI) / 180],
+    ford: [[-56, -52], [-56, -52], (218 * Math.PI) / 180],
+    roadFord: [[8, 69], [8, 69], 0],
+    riverJump: [[-50, 54], [-50, 54], 0],
+    stunts: [[13, -49], [13, -49], 0],
+    halfpipe: [[13.5, -65.5], [13.5, -65.5], 0],
+    works: [[42, 30], [42, 30], 0],
   },
   lineUp: {
-    buggy: [-77, 80],
-    truck: [-88, 78],
-    excavator: [60, 32],
-    bulldozer: [52, 36],
-    loader: [52, 41],
-    roller: [60, 45],
+    buggy: [-61, 63],
+    racer: [-61, 66.5],
+    truck: [-71, 58],
+    excavator: [51, 24],
+    bulldozer: [45, 27],
+    loader: [45, 32],
+    roller: [51, 36],
   },
   beside: {},
-  berths: { dinghy: [-36, -18], workboat: [0, 131] },
+  berths: { dinghy: [-28, -16], workboat: [0, 108], catamaran: [-26, 110] },
+  models: RAMPS.models,
   first: 'buggy',
-  overview: { target: [0, 0], zoom: 0.24 },
+  overview: { target: [0, 0], zoom: 0.28 },
   startLap: () => new Lap(COURSE),
 };
 

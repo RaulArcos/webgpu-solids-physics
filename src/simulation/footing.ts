@@ -18,9 +18,11 @@ import { createStage, runStage, type Stage } from './stage';
 const FOOTING_BYTES = 16;
 /** Places where one machine can touch the soil at once. */
 const MAX_CONTACTS = 96;
+/** Wheels on springs of one machine. More than that would have no contacts left. */
+const MAX_WHEELS = 12;
 
 /** For the shader that moves the machines. */
-export const footingWgsl = `${structWgsl}${ContactLayout.wgsl}const MAX_CONTACTS = ${MAX_CONTACTS}u;\n`;
+export const footingWgsl = `${structWgsl}${ContactLayout.wgsl}const MAX_CONTACTS = ${MAX_CONTACTS}u;\nconst MAX_WHEELS = ${MAX_WHEELS}u;\n`;
 
 export interface FootingSources {
   readonly params: GPUBuffer;

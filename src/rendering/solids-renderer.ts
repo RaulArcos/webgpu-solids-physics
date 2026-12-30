@@ -32,6 +32,7 @@ import fullscreenWgsl from './shaders/fullscreen.wgsl?raw';
 import grainWgsl from './shaders/grain.wgsl?raw';
 import grainLookWgsl from './shaders/grain-look.wgsl?raw';
 import groundWgsl from './shaders/ground.wgsl?raw';
+import piecesWgsl from './shaders/pieces.wgsl?raw';
 import particleQuadWgsl from './shaders/particle-quad.wgsl?raw';
 import sceneWgsl from './shaders/scene.wgsl?raw';
 import shrinkDepthWgsl from './shaders/shrink-depth.wgsl?raw';
@@ -55,6 +56,8 @@ export interface RendererOptions {
   readonly appearance: ResolvedAppearance;
   /** Smooth the surface at half the size of the canvas. */
   readonly halfSurface?: boolean;
+  /** Pixels across from which a loose particle is drawn in pieces, or 0 for never. */
+  readonly largestGrain?: number;
   /** Frames between updates of the shadows. */
   readonly lightEvery?: number;
   readonly cullHidden?: boolean;
@@ -100,6 +103,7 @@ export class SolidsRenderer {
   readonly #simulation: GranularSimulation;
   readonly #target: RenderTarget;
   readonly #halfSurface: boolean;
+  readonly #largestGrain: number;
   readonly #lightEvery: number;
   readonly #frame = new StructArray(FrameLayout);
   readonly #colors = new Float32Array(MAX_COLLIDERS * 4);
@@ -123,6 +127,7 @@ export class SolidsRenderer {
     this.#simulation = simulation;
     this.#target = target;
     this.#halfSurface = options.halfSurface ?? false;
+    this.#largestGrain = options.largestGrain ?? 0;
     this.#lightEvery = Math.max(Math.round(options.lightEvery ?? 1), 1);
 
     const uniformBuffer = (label: string, size: number) =>
@@ -281,7 +286,11 @@ export class SolidsRenderer {
     lead: number,
   ): void {
     this.#placeWindow();
+    const radius = this.#simulation.config.particleSpacing * PARTICLE_RADIUS;
     this.#frame.set(0, {
+      splitReach: this.#largestGrain
+        ? (radius * size.height * camera.projection[5]!) / this.#largestGrain
+        : 0,
       view: camera.view,
       projection: camera.projection,
       cameraPosition: camera.position,
@@ -386,6 +395,7 @@ function createPipelines(device: GPUDevice, target: RenderTarget, packed: boolea
         colliderWgsl,
         bodyWgsl,
         grainWgsl,
+        piecesWgsl,
         particleQuadWgsl,
       ],
       geometry: 'quads',

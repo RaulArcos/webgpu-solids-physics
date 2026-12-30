@@ -36,6 +36,11 @@ export interface PerformanceOptions {
   packParticles?: boolean;
   /** Skips drawing particles that are buried inside the pile. */
   cullHidden?: boolean;
+  /**
+   * Close to the camera, where loose particles would be more pixels wide than this, each is drawn as 8 smaller
+   * ones that follow its motion. 0 is never.
+   */
+  largestGrain?: number;
 
   /**
    * Share of a grid cell that a pressure wave may cross per step, 0.1 to 0.7. Higher means fewer
@@ -89,6 +94,7 @@ const QUALITY: ResolvedPerformance = {
   sortEvery: 12,
   packParticles: true,
   cullHidden: true,
+  largestGrain: 12,
   stepMargin: DEFAULT_STEP_MARGIN,
   stepHeight: 'tank',
   firmness: 1,

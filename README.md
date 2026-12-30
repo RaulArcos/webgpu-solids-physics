@@ -3,13 +3,15 @@
 Sand, dirt, gravel, clay, mud and snow for the browser. MLS-MPM on WebGPU compute shaders, written in TypeScript. Works alone or in the same tank as [webgpu-water-physics](https://github.com/RaulArcos/webgpu-water-physics).
 
 <p>
+  <img src="docs/images/dunes.gif" width="49%" alt="A buggy slides across dunes, cuts tracks into the grass and dives into a lake">
+  <img src="docs/images/bulldozer.gif" width="49%" alt="A bulldozer pushes up a heap of sand with its blade">
   <img src="docs/images/excavator.gif" width="49%" alt="An excavator digs up gravel and empties its bucket into a dump truck">
   <img src="docs/images/shore.gif" width="49%" alt="A dump truck drives through shallow water and up the beach, leaving a wake and tracks in the sand">
 </p>
 
 **[Try it now](https://raularcos.github.io/solids-demos/)**: all the demos, running in your browser.
 
-Both are from the `testzone` demo on High, with 1.4 million water particles from webgpu-water-physics. The digging is shown at twice the speed. A slower GPU shows them in slow motion.
+Everything moves by simulation, nothing is animated. The water is from webgpu-water-physics. The upper two are the world of the `offroad` demo, rendered frame by frame with more particles than it starts with. The digging is shown at twice the speed.
 
 No runtime dependencies, about 55 kB gzipped.
 
@@ -74,13 +76,15 @@ solids.colliders.push(left, right);
 right.belt = -1; // Turns on the spot.
 ```
 
-[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. A tank holds 56 colliders and 8 bodies, or 40 colliders together with water.
+[`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. A tank holds 64 colliders and 8 bodies, or 40 colliders together with water.
 
 Tracks stand on the soil as real ones do: wide ones on firm sand sink in a few centimetres, narrow ones get stuck in mud. How much a soil bears follows from its `friction` and `cohesion`. For wheels, say where the axles are and which way they point:
 
 ```ts
 const wheels = { ...track, axles: [-1.3, 1.3], steering: [0, 0.4] }; // metres and radians
 ```
+
+Add `lugs: { height: 0.07, gap: 0.22 }` for an off-road tread, which holds much better in mud and loose ground.
 
 With a `suspension` each wheel gets a spring and turns by itself. You then give forces and not a speed, and read back what the wheels do:
 
@@ -153,26 +157,12 @@ The grains also feel the colliders of the water. A few options say who feels wha
 
 [`demos/coast`](demos/coast) uses all of it: a beach, a harbour, an excavator that can load a barge, and a ditch that lets the sea in. `npm run build:coast` builds it as a page of its own.
 
-[`demos/lake`](demos/lake) is a lake with a building site next to it, 56 × 34 m, with five machines and three boats to drive. It is small enough to simulate all of it at once, without the moving area that large worlds need. `npm run build:lake` builds it as a page of its own.
-
-Everyone with the same `?room=` in the address is at the same lake, up to 12 people. Each of the vehicles has one driver at a time, and the rest watch. `npm run dev` includes the small WebSocket relay that this needs. To put the lake online:
-
-```sh
-npm run build:relay                                      # one file for the server: dist-relay/lake-relay.mjs
-PORT=5197 ORIGINS=https://example.com node lake-relay.mjs  # there, with Node 20 or newer
-VITE_LAKE_RELAY_URL=wss://relay.example.com npm run build:lake
-```
-
-The relay speaks plain `ws://`, so put it behind something that adds TLS. It listens at `/relay`, also with a folder of the proxy in front, such as `/lake/relay`. It has no accounts: anyone who knows the name of a room can come in. A built page that is opened from `localhost` looks for the relay at port 5197 there. Without one, the lake works for one person.
-
 #### Large worlds
 
 In an `endless` sea with a `seabed`, the land can be much larger than what is simulated. Set the size of the map with `world`. Material moves only in the `detailArea` of the water, which you can put anywhere, and stays as it was left everywhere else.
 
 - `ground` is solid ground that nothing can dig into, and `area` limits a fill to one place. Together they put soil just where people can dig.
 - `still: true` on a model that never moves draws its shadow once, and `grain` in a mesh gives land the texture of sand or grass.
-
-[`demos/island`](demos/island) is an island of 264 × 204 m with a harbour, a town and roads, in 480 × 440 m of sea. You can drive an excavator, a dump truck and a cargo boat. Only 28 × 20 m around the one you drive is simulated. `npm run build:island` builds it as a page of its own.
 
 #### Ground that can be dug everywhere
 
@@ -203,9 +193,7 @@ const layer = createSolidsLayer({
 - `holds` are rooms that belong to a machine, such as the bed of a truck. What is in them does not become part of the ground.
 - `particleCount` is the number of grains right now. `ground`, `fill` and `emitters` do nothing.
 
-[`demos/testzone`](demos/testzone) is 440 × 400 m of it: fields of sand, soil, gravel, clay, mud and snow between paved roads, a lake, a bay and open sea, with fourteen machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader, a road roller and a dune buggy, which has more power than loose sand can hold. At sea there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a fireboat with a water cannon that pushes it back, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:testzone` builds it as a page of its own.
-
-[`demos/offroad`](demos/offroad) is an island with a course to race on: a road, a dirt track over a hill, a ford, and jumps, humps, rocks, mud and dunes to try the suspension on.
+[`demos/offroad`](demos/offroad) is an island of it with a river, a lake and a course to race on: a road, a dirt track over a hill, two fords, jumps, humps, rocks, mud and dunes. Wooden ramps lead over the river, and there is a halfpipe. There are sixteen machines to drive. On land there are an excavator, a dump truck, a bulldozer, a wheel loader, a road roller, a dune buggy, which has more power than loose sand can hold, and a racing buggy with twice as much. On the water there are a cargo barge, a 20 m hopper barge, a dinghy, a workboat, a racing catamaran, a fireboat with a water cannon that pushes it back, a freighter, a 27 m container ship and a 36 m frigate. `npm run build:offroad` builds it as a page of its own.
 
 This needs a version of webgpu-water-physics with the `extensions` option, and `seabed` for large worlds.
 
@@ -227,6 +215,7 @@ createSolids(canvas, {
 | `sortEvery`      | 12        | 12         | 12     | Frames between sorting particles in memory. 0 for never                |
 | `packParticles`  | on        | on         | on     | 80 bytes per particle instead of 112                                   |
 | `cullHidden`     | on        | on         | on     | Skips drawing buried particles                                         |
+| `largestGrain`   | 12        | 12         | 12     | Pixels from which a loose particle close by is drawn as 8. 0 for never |
 | `stepHeight`     | `tank`    | `fill`     | `fill` | Longer steps when the pile is lower than the tank                      |
 | `stepMargin`     | 0.5       | 0.5        | 0.65   | Longer steps, closer to the limit of what is stable                    |
 | `firmness`       | 1         | 1          | 1      | How little the ground gives under heavy loads. 4 takes twice the steps |

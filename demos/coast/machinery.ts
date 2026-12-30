@@ -8,10 +8,22 @@ export interface MachineryType {
   readonly propellers: 1 | 2 | 3 | 4;
   /** Metres. */
   readonly propellerRadius: number;
+  /** Share of half the width at which two propellers are on each side. Defaults to 0.45. */
+  readonly spread?: number;
   /** m² of all rudders together. 0 for an outboard motor, which turns the propeller instead. */
   readonly rudderArea: number;
   /** m² of plates below the hull that keep it from sliding sideways. */
   readonly keelArea: number;
+  /**
+   * Where those plates are, as shares of half the length ahead of the middle. Further back they hold a fast boat
+   * on its course, like the feathers of an arrow.
+   */
+  readonly keels?: readonly number[];
+  /**
+   * Radians that the shafts slope, as on small fast boats. They lift the stern a little that way, or the bow
+   * would rise too far. Defaults to 0.
+   */
+  readonly shaftSlope?: number;
   /** m² of the slope below the bow of a barge, on which it rides up on the water ahead. */
   readonly bowArea?: number;
 }
@@ -49,8 +61,8 @@ const RUDDER_GAP = 1.4;
 const PLACES = {
   1: [[0, 0]],
   2: [
-    [-0.45, 0],
-    [0.45, 0],
+    [-1, 0],
+    [1, 0],
   ],
   3: [
     [-0.55, 2.5],
@@ -70,6 +82,8 @@ const TURNING_POWER = 0.4;
 const BOW_SLOPE = 0.35;
 /** The keel is two plates this far from the middle, so that it also resists a spin. */
 const KEEL_ENDS = [-0.35, 0.45] as const;
+/** Boats with an outboard motor have a short one that they turn around. */
+const SHORT_KEEL = [0] as const;
 const SIDEWAYS: Vec3 = [0, 0, 1];
 
 /** Puts propellers, rudders and a keel below a floating solid with its bow towards +X. */
@@ -78,15 +92,23 @@ export function installMachinery(
   type: MachineryType,
   { reach: [length, width], bottom, waterline }: HullPlace,
 ): Controls {
-  const { propellerRadius: radius, rudderArea, keelArea, bowArea = 0 } = type;
+  const { propellerRadius: radius, rudderArea, keelArea, bowArea = 0, shaftSlope = 0 } = type;
+  /** The way the propellers push, turned by `angle` to steer. */
+  const shaftTowards = (angle: number): Vec3 => {
+    const level = Math.cos(shaftSlope);
+    return [level * Math.cos(angle), Math.sin(shaftSlope), level * Math.sin(angle)];
+  };
   const isOutboard = rudderArea === 0;
-  const places = PLACES[type.propellers];
+  const { propellers: count, spread = 0.45 } = type;
+  const places = PLACES[count].map(
+    ([side, ahead]) => [count === 2 ? side * spread : side, ahead] as const,
+  );
   const depth = Math.min(bottom, waterline - radius - COVER);
   const propellers = places.map(([side, ahead]): Propeller => ({
     position: [-STERN * length + ahead * radius, depth, side * width],
     radius,
     thrust: 0,
-    direction: [1, 0, 0],
+    direction: shaftTowards(0),
     mount: isOutboard ? 'outboard' : 'shaft',
   }));
   const rudders = (isOutboard ? [] : places).map(([side, ahead]): Fin => ({
@@ -94,10 +116,11 @@ export function installMachinery(
     normal: SIDEWAYS,
     area: rudderArea / places.length,
   }));
-  const keels = KEEL_ENDS.map((along): Fin => ({
+  const plates = type.keels ?? (isOutboard ? SHORT_KEEL : KEEL_ENDS);
+  const keels = plates.map((along): Fin => ({
     position: [along * length, bottom, 0],
     normal: SIDEWAYS,
-    area: keelArea / KEEL_ENDS.length,
+    area: keelArea / plates.length,
   }));
   ship.propellers = propellers;
   const bows = (bowArea > 0 ? [-0.5, 0.5] : []).map((side): Fin => ({
@@ -115,7 +138,7 @@ export function installMachinery(
       for (const propeller of propellers) {
         const share = power + side * spare * Math.sign(propeller.position[2]);
         propeller.thrust = (share * type.thrust) / propellers.length;
-        if (isOutboard) propeller.direction = [c, 0, s];
+        if (isOutboard) propeller.direction = shaftTowards(angle);
       }
       for (const rudder of rudders) rudder.normal = [-s, 0, c];
     },

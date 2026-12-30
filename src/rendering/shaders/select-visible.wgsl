@@ -5,8 +5,9 @@
 @group(0) @binding(2) var<storage, read> counts: array<u32>;
 @group(0) @binding(3) var<storage, read> ground: array<vec2f>;
 @group(0) @binding(4) var<storage, read_write> visible: array<u32>;
-// Arguments of an indirect draw. The second one is the number of instances.
-@group(0) @binding(5) var<storage, read_write> draw: array<atomic<u32>, 4>;
+// Arguments of an indirect draw, of which the second one is the number of instances. After them comes how many
+// particles are drawn in pieces.
+@group(0) @binding(5) var<storage, read_write> draw: array<atomic<u32>, 5>;
 @group(0) @binding(6) var<uniform> frame: Frame;
 
 // Only with living ground.
@@ -75,6 +76,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     return;
   }
   if (hidesBuried && isBuried(particlePosition(id.x))) {
+    return;
+  }
+  let place = particlePosition(id.x) * frame.cellSize + frame.tankMin;
+  let away = distance(place, frame.cameraPosition);
+  let share = splitShare(particleDensity(id.x), away, frame.splitReach);
+  if (share > 0.0 && atomicAdd(&draw[4], 1u) < MOST_SPLIT) {
+    let first = atomicAdd(&draw[1], PIECES);
+    for (var i = 0u; i < PIECES; i++) {
+      visible[first + i] = id.x | ((i + 1u) << PIECE_SHIFT);
+    }
     return;
   }
   visible[atomicAdd(&draw[1], 1u)] = id.x;

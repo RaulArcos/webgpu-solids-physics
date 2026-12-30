@@ -114,6 +114,14 @@ export class MeshBuilder {
     return this;
   }
 
+  /** Puts another mesh in, moved by so many metres. */
+  add({ positions, normals, colors }: Mesh, by: Vec3): this {
+    for (let i = 0; i < positions.length; i++) this.#positions.push(positions[i]! + by[i % 3]!);
+    for (const value of normals) this.#normals.push(value);
+    for (const value of colors) this.#colors.push(value);
+    return this;
+  }
+
   build(): Mesh {
     return {
       positions: new Float32Array(this.#positions),

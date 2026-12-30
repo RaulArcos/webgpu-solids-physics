@@ -23,6 +23,7 @@ export type {
   SphereCollider,
   TrackCollider,
   Suspension,
+  Lugs,
   Engine,
   WheelState,
 } from './simulation/collider';

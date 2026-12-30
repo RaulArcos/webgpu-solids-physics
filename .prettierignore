@@ -1,6 +1,5 @@
 dist
 dist-demos
 dist-coast
-dist-island
-dist-testzone
+dist-offroad
 package-lock.json

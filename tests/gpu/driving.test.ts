@@ -1,15 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import { Truck } from '../../demos/island/truck';
-import { LAKE_SOILS } from '../../demos/lake/landscape';
-import { Buggy } from '../../demos/testzone/buggy';
-import { Bulldozer } from '../../demos/testzone/bulldozer';
-import { Loader } from '../../demos/testzone/loader';
-import { Roller } from '../../demos/testzone/roller';
-import { HANDS_OFF } from '../../demos/testzone/rover';
+import type { MaterialOptions } from '../../src';
+import { Truck } from '../../demos/vehicles/truck';
+import { SOILS } from '../../demos/excavator/terrain';
+import { Buggy } from '../../demos/vehicles/buggy';
+import { RACING_BUGGY } from '../../demos/vehicles/racing-buggy';
+import { Bulldozer } from '../../demos/vehicles/bulldozer';
+import { Loader } from '../../demos/vehicles/loader';
+import { Roller } from '../../demos/vehicles/roller';
+import { HANDS_OFF } from '../../demos/vehicles/rover';
 import type { Ground, TerrainFill } from '../../src/simulation/seeding';
 import { rotateVector } from '../../src/math/quaternion';
 import type { Collider } from '../../src/simulation/collider';
 import { createSimulation, device, readParticles, run, syncColliders } from './harness';
+
+/** As strong as they are at full size. */
+const GROUNDS: Readonly<Record<string, MaterialOptions>> = {
+  topsoil: {
+    ...SOILS.topsoil!,
+    cohesion: 3000,
+    dampCohesion: 3000,
+    brittleness: 14,
+    healing: 0.2,
+  },
+  sand: { ...SOILS.sand!, dampCohesion: 700 },
+  clay: { ...SOILS.subsoil!, cohesion: 4500, dampCohesion: 4500 },
+  mud: SOILS.mud!,
+  gravel: SOILS.gravel!,
+  packed: {
+    base: 'dirt',
+    friction: 45,
+    cohesion: 60_000,
+    dampCohesion: 60_000,
+    brittleness: 0,
+    grainSize: 0.03,
+  },
+};
 
 const GROUND = 3.45;
 const FRAME = 1 / 60;
@@ -29,7 +54,7 @@ function createField(
     stepHeight: 3.7,
     firmness: 3,
     maxFill,
-    materials: [LAKE_SOILS[soil]!],
+    materials: [GROUNDS[soil]!],
     // A pad to drive fast on is only firm ground.
     fill: [...(tank.width > 20 ? [] : [{ height: GROUND }]), ...(heap ? [heap] : [])],
     ...(ground ? { ground } : { focus: { depth: 1.3 } }),
@@ -57,6 +82,7 @@ const MACHINES = {
   loader: () => new Loader(START),
   roller: () => new Roller(START),
   buggy: () => new Buggy(START),
+  racer: () => new Buggy(START, RACING_BUGGY),
 };
 
 /** How deep a machine stands and where it got to, after most of the throttle for a while. */
@@ -77,7 +103,7 @@ async function drive(name: keyof typeof MACHINES, soil: string) {
 }
 
 describe.skipIf(!device)('machines on soil', () => {
-  it.each(['truck', 'bulldozer', 'loader', 'roller', 'buggy'] as const)(
+  it.each(['truck', 'bulldozer', 'loader', 'roller', 'buggy', 'racer'] as const)(
     'let the %s drive on sand, a few centimetres deep',
     async (name) => {
       const { depth, way, nose } = await drive(name, 'sand');
@@ -87,6 +113,19 @@ describe.skipIf(!device)('machines on soil', () => {
       expect(Math.abs(nose)).toBeLessThan(0.05);
     },
   );
+
+  it('tilt in the air against the wheels that the throttle turns', async () => {
+    const noseAfterFall = async (throttle: number) => {
+      const simulation = createField('sand');
+      const racer = new Buggy([START[0], GROUND + 1.3, START[2]], RACING_BUGGY);
+      await play(simulation, racer, 0.4, () =>
+        racer.update({ ...HANDS_OFF, drive: throttle }, FRAME),
+      );
+      simulation.destroy();
+      return rotateVector(racer.body.rotation!, [1, 0, 0])[1];
+    };
+    expect(await noseAfterFall(1)).toBeGreaterThan((await noseAfterFall(0)) + 0.03);
+  });
 
   it('steer by their front wheels, even while all of them spin', async () => {
     const simulation = createField('sand');
@@ -234,6 +273,22 @@ describe.skipIf(!device)('machines on soil', () => {
     expect(buggy.heading).toBeGreaterThan(0.6);
     expect(buggy.heading).toBeLessThan(1.8);
     expect(rotateVector(buggy.rotation, [0, 1, 0])[1]).toBeGreaterThan(0.98);
+  });
+
+  it.each(['sand', 'mud'])('pull better on %s with lugs than on smooth tyres', async (soil) => {
+    const pull = async (isSmooth: boolean) => {
+      const simulation = createField(soil);
+      const buggy = new Buggy(START);
+      if (isSmooth) for (const part of buggy.colliders) Object.assign(part, { lugs: undefined });
+      const go = (seconds: number, drive: number) =>
+        play(simulation, buggy, seconds, () => buggy.update({ ...HANDS_OFF, drive }, FRAME));
+      await go(1, 0);
+      await go(1.4, 1);
+      simulation.destroy();
+      return buggy.body.position[0] - START[0];
+    };
+    const [lugs, smooth] = [await pull(false), await pull(true)];
+    expect(lugs).toBeGreaterThan(1.04 * smooth);
   });
 
   it('carry tracks over mud in which narrow wheels get stuck', async () => {

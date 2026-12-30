@@ -14,12 +14,40 @@ const SOIL_ROUNDS = 4u;
 // Cells above the soil that still count as touching it, since its surface is only known once per frame.
 const TOUCHING = 0.2;
 
-// Of this body in `contacts`: the first one, and how many there are.
-var<private> firstContact: u32;
-var<private> contactCount: u32;
-// The part that each of them is on, and the number of the wheel plus 1 if that is on a spring.
-var<private> contactPart: array<u32, MAX_CONTACTS>;
-var<private> contactWheel: array<u32, MAX_CONTACTS>;
+// A place of a wheel or a track that touches the ground.
+struct Touch {
+  // From the centre of mass.
+  arm: vec3f,
+  part: u32,
+  // Out of the ground.
+  normal: vec3f,
+  // Index of the wheel plus 1 if that is on a spring.
+  wheel: u32,
+  // Speed of the wheel or the belt over the ground if it does not slip, backwards. 1 for wheels on springs.
+  belt: vec3f,
+  // Most momentum per substep that the soil can give, or 0 without contact.
+  limit: f32,
+  // What it gives: sideways, and out of the ground.
+  drag: vec3f,
+  push: f32,
+  // Most that it gives sideways: the part that is cohesion, and for every bit of `push`.
+  hold: f32,
+  slope: f32,
+  // What it gives sideways on top of that, from the soil that the tread has to push away.
+  bite: f32,
+  // The same for each unit that presses down, since that presses the soil between the lugs together.
+  grab: f32,
+  // Speed at which it is pushed out of the ground.
+  rebound: f32,
+  // How much faster it gets along the normal for each unit of momentum.
+  give: f32,
+}
+
+// Shared memory, because the solver goes through them many times.
+var<workgroup> touches: array<Touch, MAX_CONTACTS>;
+// Those that touch the ground in this substep.
+var<private> touching: array<u32, MAX_CONTACTS>;
+var<private> touchingCount: u32;
 
 struct Soil {
   // Cells, or 0 for none.
@@ -108,28 +136,62 @@ fn steered(part: u32, n: u32, outward: vec3f) -> vec3f {
   return vec3f(belt.x * cos(angle), belt.y, belt.z - belt.x * sin(angle));
 }
 
-fn findContact(part: u32, n: u32, slot: u32) {
+// Share of the load on the tread that is still there where the soil gives way in front of a lug.
+const LOAD_BEHIND = 0.4;
+
+// What the soil between the lugs of a tread holds on top of friction: as much as a wall that is pushed into it
+// (Rankine's passive pressure). x is for each cell across, from the weight of the soil and from how it sticks
+// together, and y is for each unit of load on it. `depth` is that of the tips.
+fn biteOf(part: u32, kind: u32, cohesion: f32, depth: f32, along: f32) -> vec2f {
+  let engaged = min(attachments[part].lugs, depth);
+  if (engaged <= 0.0) {
+    return vec2f(0.0);
+  }
+  let slope = materials[kind].slope;
+  let root = sqrt(1.0 + slope * slope) + slope;
+  let pressure = root * root * materials[kind].weight * (depth - 0.5 * engaged) + 2.0 * cohesion * root;
+  let lugs = engaged / attachments[part].lugGap;
+  return vec2f(pressure * along, LOAD_BEHIND * root * root) * lugs;
+}
+
+fn findContact(part: u32, n: u32, slot: u32, firstWheel: u32) {
   let extent = colliders[part].extent;
   let place = placeOf(part, n / 2u);
   let across = (f32(n & 1u) - 0.5) * extent.z;
   let outward = vec3f(sin(place.angle), -cos(place.angle), 0.0);
   let local = vec3f(place.along, 0.0, across) + extent.y * outward;
   let onSpring = isSprung(part);
-  let wheel = ((n / 2u) / WHEEL_POINTS) & 3u;
-  let rise = select(0.0, attachments[part].rise[wheel], onSpring);
+  let axle = ((n / 2u) / WHEEL_POINTS) & 3u;
+  let rise = select(0.0, attachments[part].rise[axle], onSpring);
   let point = colliders[part].center + rotate(colliders[part].rotation, local + vec3f(0.0, rise, 0.0));
-  contactPart[slot - firstContact] = part;
-  contactWheel[slot - firstContact] = select(0u, wheel + 1u, onSpring);
-  contacts[slot].rebound = 0.0;
-  if (onSpring && standOnRoad(part, n, slot, point, outward)) {
-    return;
+  var touch = Touch();
+  touch.part = part;
+  touch.wheel = select(0u, firstWheel + axle + 1u, onSpring);
+  touch.arm = point - center;
+  touch.belt = rotate(colliders[part].rotation, steered(part, n / 2u, outward));
+  // Starting from the last substep, a few rounds are enough for many contacts.
+  touch.push = contacts[slot].push;
+  touch.drag = contacts[slot].drag;
+  if (!(onSpring && standOnRoad(&touch, point, outward))) {
+    sinkIntoSoil(&touch, point, outward, place.length);
   }
+  if (onSpring) {
+    touch.give = giveOfWheel(touch, touch.normal);
+  } else {
+    touch.give = giveAlong(touch.arm, touch.normal);
+  }
+  touches[slot % MAX_CONTACTS] = touch;
+}
+
+// Soil under a place of a wheel or a track that stands for a piece of so many cells.
+fn sinkIntoSoil(touch: ptr<function, Touch>, point: vec3f, outward: vec3f, along: f32) {
+  let part = (*touch).part;
+  let extent = colliders[part].extent;
   let soil = soilAt(point.xz);
   let depth = soil.height - point.y;
-  contacts[slot].limit = 0.0;
   if (soil.height == 0.0 || depth <= 0.0 || point.y > soil.surface + TOUCHING) {
-    contacts[slot].push = 0.0;
-    contacts[slot].drag = vec3f(0.0);
+    (*touch).push = 0.0;
+    (*touch).drag = vec3f(0.0);
     return;
   }
   let kind = kindOf(soil.look);
@@ -137,114 +199,137 @@ fn findContact(part: u32, n: u32, slot: u32) {
   let factors = materials[kind].bearing;
   let firmness = min((depth + soil.packed) * params.cellSize / COMPACTION, 1.0);
   let strength = firmness * (cohesion * factors.x + factors.y * depth + factors.z * 2.0 * extent.z);
-  let area = place.length * extent.z;
-  contacts[slot].arm = point - center;
-  contacts[slot].normal = -rotate(colliders[part].rotation, outward);
-  contacts[slot].limit = strength * area;
-  contacts[slot].hold = cohesion * area;
-  contacts[slot].slope = min(materials[kind].slope, attachments[part].friction);
-  contacts[slot].belt = rotate(colliders[part].rotation, steered(part, n / 2u, outward));
-  // Starting from the last substep, a few rounds are enough for many contacts.
-  contacts[slot].push = min(contacts[slot].push, strength * area);
+  let area = along * extent.z;
+  let bite = biteOf(part, kind, cohesion, depth, along);
+  (*touch).normal = -rotate(colliders[part].rotation, outward);
+  (*touch).limit = strength * area;
+  (*touch).hold = cohesion * area;
+  (*touch).bite = bite.x * extent.z;
+  (*touch).grab = bite.y;
+  (*touch).slope = min(materials[kind].slope, attachments[part].friction);
+  (*touch).push = min((*touch).push, strength * area);
 }
 
-fn pushAt(body: u32, contact: u32, impulse: vec3f) {
-  if (contactWheel[contact - firstContact] > 0u) {
-    pushWheel(body, contact, impulse);
+fn giveAlong(arm: vec3f, direction: vec3f) -> f32 {
+  let lever = cross(arm, direction);
+  return inverseMass + dot(lever, applyInverseInertia(lever));
+}
+
+fn pushAt(touch: Touch, impulse: vec3f) {
+  if (touch.wheel > 0u) {
+    pushWheel(touch, impulse);
     return;
   }
-  velocity += impulse * bodies[body].inverseMass;
-  spin += applyInverseInertia(body, cross(contacts[contact].arm, impulse));
+  velocity += impulse * inverseMass;
+  spin += applyInverseInertia(cross(touch.arm, impulse));
 }
 
-fn giveAlong(body: u32, arm: vec3f, direction: vec3f) -> f32 {
-  let lever = cross(arm, direction);
-  return bodies[body].inverseMass + dot(lever, applyInverseInertia(body, lever));
-}
-
-fn solveContact(body: u32, i: u32) {
-  let part = contactPart[i - firstContact];
-  let normal = contacts[i].normal;
-  let arm = contacts[i].arm;
-  let onPart = arm + center - colliders[part].center;
-  let own = partVelocity[part] + cross(partSpin[part], onPart);
-  let onSpring = contactWheel[i - firstContact] > 0u;
+fn solveContact(slot: u32) {
+  let touch = touches[slot];
+  let normal = touch.normal;
+  let arm = touch.arm;
+  let onSpring = touch.wheel > 0u;
+  var own = vec3f(0.0);
+  if (!onSpring) {
+    let onPart = arm + center - colliders[touch.part].center;
+    own = partVelocity[touch.part] + cross(partSpin[touch.part], onPart);
+  }
 
   var approach = dot(velocity + cross(spin, arm) + own, normal);
-  var give = 0.0;
   if (onSpring) {
-    approach = dot(wheelVelocity(i), normal) - contacts[i].rebound;
-    give = giveOfWheel(body, i, normal);
-  } else {
-    give = giveAlong(body, arm, normal);
+    approach = dot(wheelVelocity(touch), normal) - touch.rebound;
   }
-  let push = clamp(contacts[i].push - approach / give, 0.0, contacts[i].limit);
-  pushAt(body, i, normal * (push - contacts[i].push));
-  contacts[i].push = push;
+  let push = clamp(touch.push - approach / touch.give, 0.0, touch.limit);
+  pushAt(touch, normal * (push - touch.push));
 
-  var moving = velocity + cross(spin, arm) + own + contacts[i].belt;
+  var moving = velocity + cross(spin, arm) + own + touch.belt;
   if (onSpring) {
-    moving = wheelVelocity(i) + contacts[i].belt * attachments[part].rim[contactWheel[i - firstContact] - 1u];
+    moving = wheelVelocity(touch) + touch.belt * wheels[touch.wheel - 1u].rim;
   }
   let along = moving - normal * dot(moving, normal);
   let speed = length(along);
-  var most = contacts[i].slope * push + contacts[i].hold;
+  var most = touch.slope * push + touch.hold;
   if (onSpring) {
     most = min(most, BEST_GRIP * push);
   }
-  var drag = contacts[i].drag;
+  most += select(0.0, touch.bite + touch.grab * push, push > 0.0);
+  var drag = touch.drag;
   if (speed > 1e-7) {
     if (onSpring) {
-      let wheelGive = giveOfWheel(body, i, along / speed);
-      let creep = creepOf(i) / max(most, 1e-9);
+      let wheelGive = giveOfWheel(touch, along / speed);
+      let creep = creepOf(touch) / max(most, 1e-9);
       drag = (drag - along / wheelGive) / (1.0 + creep / wheelGive);
     } else {
-      drag -= along / giveAlong(body, arm, along / speed);
+      drag -= along / giveAlong(arm, along / speed);
     }
   }
   drag *= min(1.0, most / max(length(drag), 1e-9));
-  pushAt(body, i, drag - contacts[i].drag);
-  contacts[i].drag = drag;
+  pushAt(touch, drag - touch.drag);
+  touches[slot].push = push;
+  touches[slot].drag = drag;
 }
 
-fn standOnSoil(body: u32) {
-  firstContact = body * MAX_CONTACTS;
-  contactCount = 0u;
+// Every invocation of a workgroup finds some of the contacts of its body, and some of its wheels.
+fn prepareContacts(body: u32, invocation: u32) {
+  up = rotate(orientation, vec3f(0.0, 1.0, 0.0));
   for (var n = 0u; n < partCount; n++) {
     let part = parts[n];
     if (attachments[part].rolls == 0u) {
       continue;
     }
+    let firstWheel = wheelCount;
+    if (isSprung(part)) {
+      let axles = min(attachments[part].axleCount, MAX_WHEELS - wheelCount);
+      for (var i = 0u; i < axles; i++) {
+        if ((firstWheel + i) % WORKERS == invocation) {
+          mountWheel(firstWheel + i, part, i);
+        }
+      }
+      wheelCount += axles;
+    }
     let count = min(pointCount(part), MAX_CONTACTS - contactCount);
-    for (var i = 0u; i < count; i++) {
-      findContact(part, i, firstContact + contactCount + i);
+    // The first one of them that is for this invocation.
+    let first = (invocation + WORKERS - contactCount % WORKERS) % WORKERS;
+    for (var i = first; i < count; i += WORKERS) {
+      findContact(part, i, body * MAX_CONTACTS + contactCount + i, firstWheel);
     }
     contactCount += count;
   }
-  driveWheels(body);
-  // The first round only repeats what the soil gave before.
-  for (var turn = 0u; turn < (SOIL_ROUNDS + 1u) * contactCount; turn++) {
-    if (turn % contactCount == 0u && turn > 0u) {
-      holdWheels(body);
-    }
-    let slot = firstContact + turn % contactCount;
-    if (contacts[slot].limit == 0.0) {
-      continue;
-    }
-    if (turn < contactCount) {
-      pushAt(body, slot, contacts[slot].normal * contacts[slot].push + contacts[slot].drag);
-    } else {
-      solveContact(body, slot);
+}
+
+// For the next substep.
+fn keepContacts(body: u32, invocation: u32) {
+  for (var i = invocation; i < contactCount; i += WORKERS) {
+    contacts[body * MAX_CONTACTS + i] = Contact(touches[i].drag, touches[i].push);
+  }
+}
+
+fn standOnSoil() {
+  // Most of the places are in the air.
+  for (var i = 0u; i < contactCount; i++) {
+    if (touches[i].limit > 0.0) {
+      touching[touchingCount] = i;
+      touchingCount++;
     }
   }
-  holdWheels(body);
-  moveWheels();
-  for (var slot = firstContact; slot < firstContact + contactCount; slot++) {
-    if (contacts[slot].limit > 0.0) {
-      let impulse = contacts[slot].normal * contacts[slot].push + contacts[slot].drag;
-      let part = contactPart[slot - firstContact];
-      forces[part] += impulse;
-      torques[part] += cross(contacts[slot].arm + center - colliders[part].center, impulse);
+  driveWheels();
+  // The first round only repeats what the soil gave before.
+  for (var i = 0u; i < touchingCount; i++) {
+    let touch = touches[touching[i]];
+    pushAt(touch, touch.normal * touch.push + touch.drag);
+  }
+  for (var round = 0u; round < SOIL_ROUNDS; round++) {
+    holdWheels();
+    for (var i = 0u; i < touchingCount; i++) {
+      solveContact(touching[i]);
     }
+  }
+  holdWheels();
+  releaseWheels();
+  for (var i = 0u; i < touchingCount; i++) {
+    let touch = touches[touching[i]];
+    let impulse = touch.normal * touch.push + touch.drag;
+    forces[touch.part] += impulse;
+    torques[touch.part] += cross(touch.arm + center - colliders[touch.part].center, impulse);
   }
 }

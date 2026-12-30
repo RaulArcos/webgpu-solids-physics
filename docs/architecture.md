@@ -92,18 +92,20 @@ A `Body` is a set of colliders that move as one. `body.ts` adds up their mass an
 - Parts that are moved by hand, such as an arm, glide to their new place over the substeps of a frame.
 - The ground below the loose layer is not made of particles, so `move-bodies.wgsl` solves contacts with it.
 - Each body has its own workgroup there. When one of them moved all bodies in turn, six machines took five times as long as two.
-- A body keeps the grains around it awake even when it stands still, because sleeping grains push on nothing and it would fall. A `parked` one has no mass on the GPU and nothing measures its load, so its grains can sleep. `demos/testzone/parking.ts` parks machines that nobody uses.
+- A body keeps the grains around it awake even when it stands still, because sleeping grains push on nothing and it would fall. A `parked` one has no mass on the GPU and nothing measures its load, so its grains can sleep. `demos/offroad/parking.ts` parks machines that nobody uses.
 - A `guided` one follows its goal instead of the forces. The goal moves evenly during a frame and the body catches up with it, so late or uneven frames do not make it jerk through the ground.
 - A part with `digs` stands on the firm ground and not on the loose layer, and feels only a share of what pushes it up. With all of it a blade skates over the ground, and with none a loader dives in nose first.
 - `take-reaction.wgsl` reads the momentum that grid nodes gave to each collider. The average over 50 ms goes back to the page as `load`. Grains near a measured collider stay awake, because sleeping ones push on nothing.
 - **Walls need two grid cells.** A node inside a solid is pushed out through the nearest face. In a thin wall that can be the wrong one, and then nothing holds the grains. The `bucket` shape knows its inside, so it gets by with one and a half.
 - **Soil carries wheels by formula, not by grains.** The solver's grains are softer than real ones, and everything heavy used to sink into them. `footing.ts` keeps the height, the material and the wetness of the soil for every column near a machine, and `stand-on-soil.wgsl` works out what it bears: more where it sticks together, deeper down, and below wide tracks (Terzaghi). Below that load a wheel stands, above it it sinks. Sideways it holds up to Coulomb's limit, so wheels spin and slide. The grains still get pushed, which makes the tracks and the piles.
-- Wheels and tracks touch the soil in up to 96 points per body. What they push is kept from one substep to the next, and then a few rounds are enough. It is in a storage buffer, because as private memory the shader took a minute to compile.
+- Wheels and tracks touch the soil in up to 96 points per body. What they push is kept from one substep to the next, and then a few rounds are enough. All invocations of the workgroup look for these points together. Solving them is work for one, as each depends on those before, so they lie in workgroup memory meanwhile. In a storage buffer, and with one invocation for everything, it took three times as long. As private memory the shader took a minute to compile.
 - A wheel in soft soil next to a road is a little below the road. `roadNormal` in `move-bodies.wgsl` lets it roll over that edge. As a wall it stopped trucks, and as a ramp it threw them into the air.
-- **Wheels on springs are masses of their own** (`roll-on-wheels.wgsl`). Each one slides up and down on the machine and turns freely. The engine and the brakes turn the wheel, the ground acts on the wheel, and the spring carries the machine. Diving, leaning, jumping, spinning and locking all follow from that. Springs, brakes and ground are solved in turns within a substep, or stiff springs would shake.
+- **Wheels on springs are masses of their own** (`roll-on-wheels.wgsl`). Each one slides up and down on the machine and turns freely. The engine and the brakes turn the wheel, the ground acts on the wheel, and the spring carries the machine. Diving, leaning, jumping, spinning and locking all follow from that. Springs, brakes and ground are solved in turns within a substep, or stiff springs would shake. A wheel that turns faster also turns the machine the other way (`releaseWheels`), so in the air the throttle lifts the nose and the brakes lower it.
+- **Lugs hold on to the soil between them** (`biteOf` in `stand-on-soil.wgsl`). They have to push it away like a wall that is pressed into the ground, so they pull more the deeper they are in, the heavier the machine is and the more the soil sticks together. The grains only show what they dig out: at this size the lugs are thinner than a cell.
+- **The water feels each wheel of the machine that somebody drives** (`demos/offroad/hulks.ts`), as a box that turns with it. Its corners scoop the water up.
 - A tyre slips a little before it slides (`creepOf`). Without that, four wheels that are turned all the way lock each other and the machine cannot start.
-- `demos/testzone/drivetrain.ts` is the driver's side of it: it turns the pedal into newtons for each axle. How fast the machine then goes is up to the ground.
-- `demos/testzone/steering.ts` turns the wheels on each axle, further on the inside of a bend. At speed the driver steers as far as the tyres hold and a little more, since they have to slip to hold. Once the tail slides, the wheels turn back into it by themselves. Tracks and the roller run one side faster instead.
+- `demos/vehicles/drivetrain.ts` is the driver's side of it: it turns the pedal into newtons for each axle. How fast the machine then goes is up to the ground.
+- `demos/vehicles/steering.ts` turns the wheels on each axle, further on the inside of a bend. At speed the driver steers as far as the tyres hold and a little more, since they have to slip to hold. Once the tail slides, the wheels turn back into it by themselves. Tracks and the roller run one side faster instead. The driver also feels when the front tyres plough straight on (`feltBend`), and turns them back until they hold again.
 - Hydraulics are up to the page. `demos/excavator/excavator.ts` works out the torque at each hinge from `load`, and slows the joint down as it nears the limit.
 
 ## Water
@@ -122,7 +124,7 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 1. **Cull**: a compute pass lists the particles that are not buried.
 2. **Light map**: height from above, then shadows and sky light. Every `lightEvery` frames.
-3. **Grains**: finds the particle in front at each pixel, and its depth. Edges are frayed, and loose particles are drawn as a few broken grains.
+3. **Grains**: finds the particle in front at each pixel, and its depth. Edges are frayed, and loose particles are drawn as a few broken grains. Close to the camera, those in the air are drawn as 8 smaller ones each (`pieces.wgsl`), which start out in one place and spread as the camera comes closer, so nothing pops up.
 4. **Smoothing**: melts the spheres into one surface, optionally at half resolution. A wide round that skips pixels, then a fine one that hides the skipping.
 5. **Models**, if there are any: triangles with their own depth, and a shadow map.
 6. **Composite**: rebuilds the normal, adds the pattern of the material (`grain-look.wgsl`), lights the grains, and traces the ground, floor and colliders, and picks whatever is in front.
@@ -141,7 +143,7 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 - One grain on screen is not one grain in the solver. A particle stands for a clump about half a grid cell wide, and layers thinner than two cells are unreliable. That also limits how fine a channel water can cut.
 - Material is slightly springy, because real stiffness would need far smaller steps.
-- The layer takes 40 colliders of its own, and leaves out any more.
+- The layer takes 40 colliders of its own, and leaves out any more. It borrows up to 24 from the water.
 - Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
 - Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
 - The water feels a barge as a plain box, which would dig its bow in at speed. The slope below the bow of a real one is a tilted fin, `bowArea` in `demos/coast/machinery.ts`. It only lifts when water runs against it.
@@ -161,16 +163,4 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 
 ## Levels
 
-`demos/testzone/stage.ts` shows a `Level`: the ground, the soils, the places and what is parked where. `zone.ts` is the test zone and `demos/offroad/course.ts` the off-road course. A new one needs no more than such a file and a page that opens it.
-
-## The online lake
-
-Every browser simulates all of the water and soil. That is far too much to send, so only the vehicles are shared, in `demos/lake/online` and `demos/lake/crew.ts`:
-
-- Each vehicle has one owner: its driver, or whoever has been in the room longest if nobody drives it. The owner simulates it without any delay and sends where it is. For everyone else it is `guided`, or a solid without density if it is a boat, and it pushes their own soil and water.
-- `relay.ts` decides who has which seat and who owns what, and passes on only the poses of owners. It never simulates anything.
-- `track.ts` shows the others a moment in the past, as short as the connection allows. It fits a line through the poses around that moment, and glides over what it could not foresee.
-- Who comes in later asks for the ground. `terrain.ts` turns the grains of someone else into a map of about 5 kB, which does not depend on their detail setting.
-- After "Start again" the `era` goes up, so poses from before are dropped.
-
-So splashes and single grains differ between people. What is dug is dug by the same bucket at the same place for all of them, but the edges of a hole can differ by a few grains.
+`demos/offroad/stage.ts` shows a `Level`: the ground, the soils, the places and what is parked where. `course.ts` next to it is the off-road course. A new one needs no more than such a file and a page that opens it. Its wooden ramps (`ramps.ts`) are part of the ground, with a mesh of the same shape on top, so nothing can go below them.

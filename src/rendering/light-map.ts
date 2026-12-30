@@ -15,6 +15,7 @@ import fullscreenWgsl from './shaders/fullscreen.wgsl?raw';
 import groundWgsl from './shaders/ground.wgsl?raw';
 import lightMapWgsl from './shaders/light-map.wgsl?raw';
 import sunWgsl from './shaders/sun.wgsl?raw';
+import piecesWgsl from './shaders/pieces.wgsl?raw';
 import surfaceHeightWgsl from './shaders/surface-height.wgsl?raw';
 import type { VisibleParticles } from './visible-particles';
 
@@ -43,7 +44,7 @@ export class LightMap {
 
     const heightPipeline = createPassPipeline(device, {
       label: 'height',
-      code: [FrameLayout.wgsl, particleWgsl(simulation.packed), surfaceHeightWgsl],
+      code: [FrameLayout.wgsl, particleWgsl(simulation.packed), piecesWgsl, surfaceHeightWgsl],
       geometry: 'quads',
       targets: [{ format: HEIGHT_FORMAT }],
       depthFormat: DEPTH_FORMAT,

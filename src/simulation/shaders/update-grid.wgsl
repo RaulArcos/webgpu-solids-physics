@@ -55,6 +55,9 @@ fn findNearby(slot: u32, middle: vec3f) {
   }
 }
 
+// The tread of a wheel takes what is between its lugs along, where a smooth one would slide over it.
+const LUG_HOLD = 1.5;
+
 // Grains can leave a solid but not enter it, and rub against it with Coulomb friction.
 fn collideWithSolids(velocity: vec3f, position: vec3f, mass: f32) -> vec3f {
   var result = velocity;
@@ -77,7 +80,10 @@ fn collideWithSolids(velocity: vec3f, position: vec3f, mass: f32) -> vec3f {
     let approach = min(dot(relative, surface.normal), 0.0);
     let along = relative - surface.normal * dot(relative, surface.normal);
     let ownFriction = attachments[i].friction;
-    let friction = select(params.colliderFriction, ownFriction, ownFriction > 0.0);
+    var friction = select(params.colliderFriction, ownFriction, ownFriction > 0.0);
+    if (attachments[i].lugs > 0.0) {
+      friction *= LUG_HOLD;
+    }
     let grip = min(friction * -approach / max(length(along), 1e-9), 1.0);
     let push = -surface.normal * approach - along * grip;
     result += push;

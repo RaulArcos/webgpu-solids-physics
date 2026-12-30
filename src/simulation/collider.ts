@@ -70,6 +70,11 @@ export interface TrackCollider extends ColliderBase {
    * the middle. At most 4. As part of a `body`, they only stand on the ground there.
    */
   readonly axles?: readonly number[];
+  /**
+   * Blocks or paddles on the tread, whose tips are at the outside of the wheel. In loose ground they push
+   * the soil between them, so they hold better the deeper they are in, and throw more of it. With `axles`.
+   */
+  readonly lugs?: Lugs;
   /** Radians that the wheels on each of the `axles` are turned to the left. Defaults to 0. */
   steering?: readonly number[];
   /**
@@ -82,6 +87,13 @@ export interface TrackCollider extends ColliderBase {
   brakes?: readonly number[];
   /** Filled in by the simulation, a few frames late. One for each of the `axles`, with `suspension`. */
   wheels?: readonly WheelState[];
+}
+
+export interface Lugs {
+  /** Metres that they stand out. */
+  readonly height: number;
+  /** Metres from one row to the next. */
+  readonly gap: number;
 }
 
 /** What holds up a machine on wheels. The wheels are where the collider is while it stands still. */
@@ -161,8 +173,8 @@ export const isLoose = ({ density, body }: Collider): boolean =>
   density !== undefined && body === undefined;
 
 /**
- * Values of `shape` in the shaders. 0 marks an unused slot, and 3 to 5 are the boats of
- * webgpu-water-physics.
+ * Values of `shape` in the shaders. 0 marks an unused slot, and 3 to 5 and 9 are the boats
+ * of webgpu-water-physics.
  */
 export const SHAPE_IDS = { sphere: 1, box: 2, track: 6, bucket: 7, container: 8 } as const;
 

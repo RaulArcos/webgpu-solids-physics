@@ -2,9 +2,6 @@ node_modules/
 dist/
 dist-demos/
 dist-coast/
-dist-island/
-dist-lake/
-dist-relay/
-dist-testzone/
+dist-offroad/
 .claude/settings.local.json
 *.log

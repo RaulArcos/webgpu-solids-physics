@@ -209,6 +209,8 @@ export class Panel {
   readonly #defaults: Settings;
   readonly #stats = new Map<string, HTMLElement>();
   readonly #timings = element('dl');
+  /** Settings that need a new simulation wait for it. */
+  readonly #apply: HTMLButtonElement;
   readonly #refreshers: (() => void)[] = [];
   #watched: Watched | null = null;
   #frames = 0;
@@ -230,12 +232,25 @@ export class Panel {
     this.#stats.get('GPU')!.textContent = gpuName();
     root.append(list);
     for (const slider of SLIDERS) root.append(this.#createSlider(slider, callbacks.onChange));
-    root.append(this.#createPerformance(callbacks.onChange));
+    root.append(this.#createPerformance());
+
+    this.#apply = element('button', {
+      type: 'button',
+      className: 'apply',
+      textContent: 'Apply',
+      disabled: true,
+    });
+    this.#apply.addEventListener('click', () => {
+      this.#apply.disabled = true;
+      callbacks.onChange(this.settings, true);
+    });
+    root.append(this.#apply);
 
     const reset = element('button', { type: 'button', textContent: 'Reset settings' });
     reset.addEventListener('click', () => {
       Object.assign(this.settings, structuredClone(this.#defaults));
       this.#refresh();
+      this.#apply.disabled = true;
       callbacks.onChange(this.settings, true);
     });
     const restart = element('button', { type: 'button', textContent: 'Restart' });
@@ -287,7 +302,7 @@ export class Panel {
     this.#startInterval();
   }
 
-  #createPerformance(onChange: PanelCallbacks['onChange']): HTMLElement {
+  #createPerformance(): HTMLElement {
     const group = element('details', { className: 'group' });
     group.append(element('summary', { textContent: 'Performance' }));
 
@@ -301,7 +316,7 @@ export class Panel {
           const { focus, timings } = this.settings.performance;
           this.settings.performance = { ...presetOptions(presets[index]!), focus, timings };
           this.#refresh();
-          onChange(this.settings, true);
+          this.#apply.disabled = false;
         },
       ),
     );
@@ -313,7 +328,7 @@ export class Panel {
           () => values.findIndex(([, value]) => value === this.settings.performance[key]),
           (index) => {
             Object.assign(this.settings.performance, { [key]: values[index]![1] });
-            onChange(this.settings, true);
+            this.#apply.disabled = false;
           },
         ),
       );
@@ -352,15 +367,12 @@ export class Panel {
     refresh();
     this.#refreshers.push(refresh);
 
-    // A new particle count rebuilds the simulation, so wait until the slider is released.
-    const needsRestart = key === 'particles';
     input.addEventListener('input', () => {
       this.settings[key] = toValue(Number(input.value) / SLIDER_STEPS);
       output.textContent = slider.format(this.settings[key]);
+      if (key === 'particles') this.#apply.disabled = false;
+      else onChange(this.settings, false);
     });
-    input.addEventListener(needsRestart ? 'change' : 'input', () =>
-      onChange(this.settings, needsRestart),
-    );
     return field(slider.label, output, input);
   }
 }

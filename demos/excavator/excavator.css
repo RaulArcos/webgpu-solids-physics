@@ -47,6 +47,10 @@
   background: var(--line);
 }
 
+.levers .wide {
+  grid-column: 1 / -1;
+}
+
 .levers kbd {
   color: var(--muted);
   font: inherit;

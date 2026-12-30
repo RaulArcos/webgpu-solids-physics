@@ -3,15 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: [
-      'dist',
-      'dist-demos',
-      'dist-coast',
-      'dist-island',
-      'dist-lake',
-      'dist-relay',
-      'dist-testzone',
-    ],
+    ignores: ['dist', 'dist-demos', 'dist-coast', 'dist-offroad'],
   },
   js.configs.recommended,
   {
