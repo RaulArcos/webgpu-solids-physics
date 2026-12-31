@@ -340,6 +340,39 @@ describe.skipIf(!device)('machines on soil', () => {
     expect(rotateVector(racer.rotation, [0, 1, 0])[1]).toBeGreaterThan(0.95);
   });
 
+  it.each([
+    ['dune', DUNE_BUGGY],
+    ['racing', RACING_BUGGY],
+  ] as const)('let a %s buggy get faster in a tight bend on deep sand', async (_, type) => {
+    const tank = { width: 46, height: 6, depth: 28 };
+    const simulation = createSimulation({
+      tank,
+      cells: (tank.width * tank.height * tank.depth) / CELL ** 3,
+      stepHeight: 3.7,
+      firmness: 3,
+      maxFill: 0.2,
+      materials: [GROUNDS.sand!],
+      fill: [{ height: 2.5 }],
+      ground: () => ({ height: 1.6, material: 0 }),
+      sleepSpeed: 0.1,
+    });
+    const buggy = new Buggy([-20, 2.5, 10], type);
+    const go = async (seconds: number, steer: number) => {
+      await play(simulation, buggy, seconds, () =>
+        buggy.update({ ...HANDS_OFF, drive: 1, steer }, FRAME),
+      );
+      const [x, , z] = buggy.body.motion!.velocity;
+      return Math.hypot(x, z);
+    };
+    await go(0.9, 0);
+    const early = await go(0.6, 1);
+    const late = await go(1.2, 1);
+    simulation.destroy();
+    expect(late).toBeGreaterThan(early + 2);
+    expect(buggy.heading).toBeGreaterThan(0.5);
+    expect(rotateVector(buggy.rotation, [0, 1, 0])[1]).toBeGreaterThan(0.95);
+  });
+
   it.each(['sand', 'mud'])('pull better on %s with lugs than on smooth tyres', async (soil) => {
     const pull = async (isSmooth: boolean) => {
       const simulation = createField(soil);

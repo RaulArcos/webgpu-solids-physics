@@ -53,8 +53,8 @@ export interface Chassis {
   readonly grip?: number;
   readonly slip?: number;
   /**
-   * m/s that the wheels may run ahead of the ground, straight on and with the wheel turned all the way. The engine
-   * eases off beyond that, since tyres that spin do not steer.
+   * m/s that the wheels may run ahead of the ground, straight on and with the wheel turned all the way, besides
+   * the `TYRE_SPIN` that they need to pull. The engine eases off beyond that, since tyres that spin do not steer.
    */
   readonly wheelspin?: readonly [straight: number, turning: number];
   /**
@@ -74,6 +74,8 @@ export interface Chassis {
 const BRAKES = 5;
 const STEERING_SECONDS = 0.25;
 const PULL_SECONDS = 0.2;
+/** Share of its speed that a tyre runs ahead of the ground by while it pulls as hard as it can. */
+const TYRE_SPIN = 0.15;
 
 /** A machine that stands on belts or wheels, with some tool in front that is moved by hand. */
 export abstract class Rover {
@@ -226,8 +228,9 @@ export abstract class Rover {
   #traction({ steer, drive }: Pedals): number {
     const { wheelspin } = this.#chassis;
     if (!wheelspin || !this.#drivetrain || drive * this.speed <= 0) return 1;
-    const allowed = mix(...wheelspin, Math.abs(steer));
-    return 1 - clamp01((Math.abs(this.speed) - this.#ground.speed - allowed) / allowed);
+    const { speed } = this.#ground;
+    const allowed = mix(...wheelspin, Math.abs(steer)) + TYRE_SPIN * speed;
+    return 1 - clamp01((Math.abs(this.speed) - speed - allowed) / allowed);
   }
 
   #suction(): Vec3 {
