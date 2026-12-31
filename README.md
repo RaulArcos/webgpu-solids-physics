@@ -269,6 +269,18 @@ The demos and tests with water use a build of webgpu-water-physics in `vendor/`.
 
 [docs/architecture.md](docs/architecture.md) explains how it works and where to add things.
 
+## Credits
+
+The methods behind it come from these papers:
+
+- The solver, MLS-MPM: [A Moving Least Squares Material Point Method with Displacement Discontinuity and Two-Way Rigid Body Coupling](https://doi.org/10.1145/3197517.3201293), Hu et al., 2018.
+- How particles carry their local motion: [The Affine Particle-In-Cell Method](https://doi.org/10.1145/2766996), Jiang et al., 2015.
+- Friction between grains: [Drucker-Prager Elastoplasticity for Sand Animation](https://doi.org/10.1145/2897824.2925906), Klár et al., 2016. The strain is tracked in a simpler way here, see [docs/architecture.md](docs/architecture.md).
+- Grains and water in the same place: [Multi-species simulation of porous sand and water mixtures](https://doi.org/10.1145/3072959.3073651), Tampubolon et al., 2017.
+- Smoothing the grains into one surface: [A Narrow-Range Filter for Screen-Space Fluid Rendering](https://doi.org/10.1145/3203201), Truong and Yuksel, 2018.
+
+How much weight the soil bears under wheels and tracks follows the classic formulas of Terzaghi, Prandtl and Vesic.
+
 ## License
 
 [MIT](LICENSE)
