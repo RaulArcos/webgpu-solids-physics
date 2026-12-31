@@ -12,7 +12,7 @@ export type { AutoResolution, PerformanceOptions, PerformancePreset } from './pe
 export type { DetailOptions, PileOptions, SolidsEmitter } from './pile';
 export type { AppearanceOptions } from './rendering/appearance';
 export type { Mesh, Model } from './rendering/model';
-export type { CameraOptions, OrbitCamera } from './rendering/orbit-camera';
+export type { CameraOptions, Eye, OrbitCamera } from './rendering/orbit-camera';
 export { compoundMass, type Body, type CompoundMass, type Load } from './simulation/body';
 export { BUCKET_PROFILE } from './simulation/collider';
 export type {
@@ -35,4 +35,5 @@ export {
   type MaterialName,
   type MaterialOptions,
 } from './simulation/material';
+export type { Motion, Pose } from './simulation/pose';
 export type { Box, BoxFill, Fill, Focus, Height, TerrainFill } from './simulation/seeding';

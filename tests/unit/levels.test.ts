@@ -12,7 +12,7 @@ describe.each([['off-road course', OFFROAD]])('the %s', (_, level) => {
   it.each([10, 28])('stops a boat at %i m/s behind its edge and does not throw it back', (fast) => {
     const boundary = new Boundary(level);
     const pose = {
-      position: [level.world.width / 2 - 40, 1.7, 0] as Vec3,
+      position: [level.world.width / 2 - 40, level.seaLevel, 0] as Vec3,
       force: [0, 0, 0] as Vec3,
     };
     const boat = { pose, halfLength: 4, halfWidth: 1.5, mass: 5000 };
@@ -21,7 +21,7 @@ describe.each([['off-road course', OFFROAD]])('the %s', (_, level) => {
       pose.force = [0, 0, 0];
       boundary.hold([boat]);
       speed += (pose.force[0] / boat.mass) * FRAME;
-      pose.position = [pose.position[0] + speed * FRAME, 1.7, 0];
+      pose.position = [pose.position[0] + speed * FRAME, level.seaLevel, 0];
       expect(pose.position[0]).toBeLessThan(level.world.width / 2);
     }
     expect(speed).toBeLessThan(0);

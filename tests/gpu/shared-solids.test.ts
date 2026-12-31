@@ -60,6 +60,45 @@ describe.skipIf(!device)('solids that both engines share', () => {
     }
   });
 
+  it('know where they are in the next picture, before their position is back', async () => {
+    const body: Body = { position: [-0.5, 0.65, 0] };
+    const crate: Collider = {
+      shape: 'box',
+      body,
+      position: [0, 0, 0],
+      size: [0.12, 0.12, 0.12],
+      density: 900,
+    };
+    const ball: WaterBox = createBarge({
+      position: [0.4, 0.65, 0],
+      size: [0.12, 0.12, 0.12],
+      hollow: false,
+      density: 900,
+    });
+    const running = await createTank(
+      { tank, quality: 'low', fill: 0, colliders: [ball] },
+      { fill: [], maxFill: 0.1, colliders: [crate] },
+    );
+    const { water, layer } = running;
+    const heights: { late: number[]; now: number[] }[] = [];
+    water.onFrame(() => {
+      heights.push({
+        late: [body.position[1], ball.position[1]],
+        now: [layer.poseOf(body, water.pictureTime).position[1], water.poseOf(ball).position[1]],
+      });
+    });
+    await running.run(0.28);
+    // Until the last positions are back.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    running.destroy();
+    const { late, now } = heights.at(-1)!;
+    [body, ball].forEach(({ position }, which) => {
+      const missing = late[which]! - position[1];
+      expect(missing).toBeGreaterThan(0.02);
+      expect(Math.abs(now[which]! - position[1])).toBeLessThan(0.35 * missing);
+    });
+  });
+
   it('leaves out what only the water should feel', async () => {
     const block = createBarge({ position: [0, 0.2, 0], density: undefined, hollow: false });
     const drop = async (waterOnly: boolean) => {

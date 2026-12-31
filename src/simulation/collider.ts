@@ -2,6 +2,7 @@ import { SolidsError } from '../errors';
 import type { Quaternion } from '../math/quaternion';
 import { length, type Vec3 } from '../math/vec3';
 import type { Body, Load } from './body';
+import type { Motion } from './pose';
 
 interface ColliderBase {
   /** Centre of the solid. Assign a new value to move it. */
@@ -24,6 +25,8 @@ interface ColliderBase {
   force?: Vec3;
   /** Extra turning force on a loose solid, in newton metres around the world axes. */
   torque?: Vec3;
+  /** How a loose solid moves, as late as its `position`. Set by the engine. */
+  motion?: Motion;
   /** `#rgb` or `#rrggbb`. Defaults to the `colliderColor` of the appearance. */
   color?: string;
   /** False to feel but not see it, for example because a `Model` is drawn in its place. */

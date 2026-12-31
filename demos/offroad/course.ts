@@ -17,10 +17,11 @@ import { LAND_SOILS } from './soils';
 
 /** Metres of all of it. Around the island there is sea for ships of any size. */
 const WORLD = { width: 420, depth: 380 } as const;
-const HEIGHT = 9.5;
-const SEA_LEVEL = 1.7;
+const HEIGHT = 10.1;
+/** Deep enough that the keel of any boat stays well off the ground. */
+const SEA_LEVEL = 2.3;
 const DEPTH = 1.6;
-const LAND = 3;
+const LAND = SEA_LEVEL + 1.3;
 
 const SOILS: Readonly<Record<string, MaterialOptions>> = {
   topsoil: LAND_SOILS.topsoil!,
@@ -39,43 +40,46 @@ const SOILS: Readonly<Record<string, MaterialOptions>> = {
   asphalt: LAND_SOILS.asphalt!,
 };
 
-/** Of both fords: 0.8 m below the sea, which wheels go through and a dinghy floats over. */
-const FORD = SEA_LEVEL - 0.8;
-/** The course: x, z and height, in the order one drives. It starts with a road and goes on as a dirt track. */
+/** Of both fords, above the sea: wheels still go through, and boats float over. */
+const FORD = -1.35;
+/** The course: x, z and metres above the sea, in the order one drives. It starts with a road and goes on as a dirt track. */
 const ROAD_END = 8;
 const STATIONS: readonly (readonly [x: number, z: number, height: number])[] = [
-  [-56, 64, 3],
-  [-16, 68, 3],
-  [6, 69, 2.9],
+  [-56, 64, 1.3],
+  [-16, 68, 1.3],
+  [6, 69, 1.2],
   // Where the river goes over the road.
   [31, 67, FORD],
-  [54, 60, 3.2],
-  [70, 47, 3.7],
-  [82, 21, 4.6],
-  [74, -11, 5.6],
-  [50, -26, 6.7],
+  [54, 60, 1.5],
+  [70, 47, 2],
+  [82, 21, 2.9],
+  [74, -11, 3.9],
+  [50, -26, 5],
   // Over the hill.
-  [27, -10, 8.1],
-  [6, -19, 6.8],
-  [-3, -42, 4.5],
-  [-24, -58, 3.1],
-  [-51, -57, 2.7],
+  [27, -10, 6.4],
+  [6, -19, 5.1],
+  [-3, -42, 2.8],
+  [-24, -58, 1.4],
+  [-51, -57, 1],
   // Through the arm of the sea.
   [-69, -36, FORD],
-  [-81, -11, 2.8],
-  [-84, 21, 3.3],
-  [-78, 50, 3],
+  [-81, -11, 1.1],
+  [-84, 21, 1.6],
+  [-78, 50, 1.3],
 ];
 const ROAD_WIDTH = 8;
 const TRACK_WIDTH = 6.5;
 
-const LOOP = curve(STATIONS, true);
+type Line = readonly (readonly [x: number, z: number, height: number])[];
+const aboveFloor = (line: Line): Line => line.map(([x, z, height]) => [x, z, SEA_LEVEL + height]);
+
+const LOOP = aboveFloor(curve(STATIONS, true));
 /** The middle of it, from the start line around to it again. */
 export const COURSE: readonly Place[] = LOOP.map(([x, z]) => [x, z]);
 /** The road also goes on for a while behind the start. */
-const ROAD = [
-  ...curve([STATIONS.at(-1)!, ...STATIONS.slice(0, ROAD_END), STATIONS[ROAD_END]!], false),
-].filter(([x, z]) => !(x > 70 && z < -13) && (x > 0 || z > 50) && z > -16);
+const ROAD = aboveFloor(
+  curve([STATIONS.at(-1)!, ...STATIONS.slice(0, ROAD_END), STATIONS[ROAD_END]!], false),
+).filter(([x, z]) => !(x > 70 && z < -13) && (x > 0 || z > 50) && z > -16);
 
 interface Found {
   readonly distance: number;
@@ -328,12 +332,16 @@ function fieldAt(x: number, z: number): Field | undefined {
 
 const HILL = { x: 30, z: -14, radius: 42, height: 4.9 } as const;
 
+/** Metres that the ground goes down for each one out to sea. */
+const SHORE_SLOPE = 0.16;
+
 /** Without the course and the fields. */
 function nature(x: number, z: number): number {
   const shore = inland(x, z);
   // The banks go down to the water, and on below it.
-  const bank = Math.max(SEA_LEVEL + 0.12 + toInlet(x, z) * 0.26, RIVERBED);
-  if (shore < 0) return Math.max(Math.min(SEA_LEVEL + shore * 0.09, bank), 0.08);
+  const away = toInlet(x, z);
+  const bank = Math.max(SEA_LEVEL + 0.12 + away * (away < 0 ? 0.42 : 0.26), RIVERBED);
+  if (shore < 0) return Math.max(Math.min(SEA_LEVEL + shore * SHORE_SLOPE, bank), 0.08);
   const hill =
     HILL.height * smoothstep(1, 0.05, Math.hypot(x - HILL.x, (z - HILL.z) * 1.1) / HILL.radius);
   const rough = 0.14 * noise(x, z, 9) + (0.35 + 0.08 * hill) * noise(x, z, 26);

@@ -1,8 +1,8 @@
-import type { Vec3 } from 'webgpu-solids-physics';
+import type { Pose, Vec3 } from 'webgpu-solids-physics';
 import { createSolidsLayer, type Hold, type SolidsLayer } from 'webgpu-solids-physics/water';
 import { createWater, type Swell, type Water } from 'webgpu-water-physics';
 import { Barge } from '../coast/barge';
-import { CELL_SIZE, guessDetail, type Detail } from '../coast/detail';
+import { CELL_SIZE, type Detail } from '../coast/detail';
 import { DRAUGHT, HULL } from '../coast/landscape';
 import { Excavator, LEVERS_AT_REST } from '../excavator/excavator';
 import { BUCKET_SIZE } from '../excavator/geometry';
@@ -45,6 +45,7 @@ import {
 import { Parking } from './parking';
 import { Roller } from '../vehicles/roller';
 import { Ship, SHIPS, type ShipName } from '../vehicles/ships';
+import { onBoard, seatOf } from './seats';
 import { findLand, findWater } from './spots';
 import { language, showTexts, text, type TextName } from './texts';
 
@@ -81,7 +82,7 @@ const TANK = { width: 130, depth: 110 } as const;
 const REACH: Readonly<Record<Detail, number>> = { low: 8, medium: 9, high: 11, ultra: 11 };
 const PARTICLES_PER_CELL = 4;
 /** Deeper than the sea is, for the waves and for what they pile up. */
-const DEEPEST_WATER = 2.6;
+const DEEPEST_WATER = 3.2;
 /** Metres to where the sea fades into the sky. */
 const HORIZON = 1600;
 const HAZE = 1300;
@@ -138,6 +139,7 @@ const followSelect = find<HTMLSelectElement>('[data-setting="follow"]');
 const addSelect = find<HTMLSelectElement>('[data-setting="add"]');
 const placeSelect = find<HTMLSelectElement>('[data-setting="place"]');
 const overviewButton = find('[data-overview]');
+const onboardButton = find('[data-onboard]');
 const onlineButton = find('[data-online]');
 const resetButton = find('[data-reset]');
 const operator = new Operator(document.querySelectorAll<HTMLElement>('[data-lever]'));
@@ -188,7 +190,14 @@ const ADRIFT = { throttle: 0, rudder: 0 } as const;
 
 function setOverview(on: boolean): void {
   overviewButton.ariaPressed = String(on);
+  if (on) onboardButton.ariaPressed = 'false';
   if (zone) zone.camera.goal = on ? overview() : { zoom: CLOSE_UP[machine], elevation: 20 };
+}
+
+/** Looks out of the seat of the machine, or at it from behind. */
+function setOnboard(on: boolean): void {
+  onboardButton.ariaPressed = String(on);
+  setOverview(false);
 }
 
 function setMachine(next: Machine, watching = false): void {
@@ -461,8 +470,7 @@ class Zone implements Vehicles {
 
   stateOf(name: Machine): State {
     const { motion } = isOnLand(name) ? this.land.at(name) : this.#vessel(name);
-    const { position, rotation = [0, 0, 0, 1] } = this.#poseOf(name);
-    return { position, rotation, motion };
+    return { ...this.#drawnPoseOf(name), motion };
   }
 
   guide(name: Machine, on: boolean): void {
@@ -480,6 +488,13 @@ class Zone implements Vehicles {
 
   #poseOf(name: Machine) {
     return isOnLand(name) ? this.land.at(name).body : this.#vessel(name).collider;
+  }
+
+  /** Where it is in the next picture. The physics tells where it was a few frames ago. */
+  #drawnPoseOf(name: Machine): Pose {
+    return isOnLand(name)
+      ? this.layer.poseOf(this.land.at(name).body, this.water.pictureTime)
+      : this.water.poseOf(this.#vessel(name).collider);
   }
 
   /** Puts one where others have seen it last, before anything moves. */
@@ -582,8 +597,7 @@ class Zone implements Vehicles {
   }
 
   get #active(): Vec3 {
-    if (isOnLand(machine)) return this.land.at(machine).body.position;
-    return this.#vessel(machine).collider.position;
+    return this.#drawnPoseOf(machine).position;
   }
 
   /** m/s of the machine in use. */
@@ -714,7 +728,12 @@ class Zone implements Vehicles {
       this.camera.update(elapsed, overviewTarget(), null);
       return;
     }
-    const [x, y, z] = this.#active;
+    const pose = this.#drawnPoseOf(machine);
+    if (isPressed(onboardButton)) {
+      this.camera.ride(elapsed, onBoard(pose, seatOf(machine, this.land.excavator.joints.swing)));
+      return;
+    }
+    const [x, y, z] = pose.position;
     const { heading } = isOnLand(machine) ? this.land.at(machine) : this.#vessel(machine);
     const speed = this.#speed;
     // Diggers turn too often, on the spot.
@@ -819,6 +838,11 @@ placeSelect.addEventListener('change', () => {
   placeSelect.blur();
 });
 overviewButton.addEventListener('click', () => setOverview(!isPressed(overviewButton)));
+onboardButton.addEventListener('click', () => setOnboard(!isPressed(onboardButton)));
+window.addEventListener('keydown', ({ code, repeat, ctrlKey, metaKey, altKey }) => {
+  if (code !== 'KeyC' || repeat || ctrlKey || metaKey || altKey) return;
+  setOnboard(!isPressed(onboardButton));
+});
 resetButton.addEventListener('click', () => room.reset());
 onlineButton.addEventListener('click', () => {
   if (room.connection === 'off') {
@@ -872,10 +896,7 @@ function fillMenus({ places, startLap }: Level): void {
 }
 
 /** Shows a level on the page. */
-export async function open(
-  shown: Level,
-  { area = 'large' }: { readonly area?: Area } = {},
-): Promise<void> {
+export async function open(shown: Level): Promise<void> {
   level = shown;
   fillMenus(level);
   showTexts();
@@ -886,11 +907,11 @@ export async function open(
   if (isPhone) find<HTMLDetailsElement>('.panel').open = false;
   const query = new URLSearchParams(location.search);
   const asked = query.get('detail');
-  const detail = asked && asked in CELL_SIZE ? (asked as Detail) : await guessDetail();
+  const detail = asked && asked in CELL_SIZE ? (asked as Detail) : isPhone ? 'low' : 'high';
   detailSelect.value = detail;
   // On Low, half would leave too little of everything.
   amountSelect.value = query.get('particles') ?? (detail === 'low' ? 'full' : 'half');
-  areaSelect.value = query.get('area') ?? (isPhone ? 'small' : area);
+  areaSelect.value = query.get('area') ?? (isPhone ? 'small' : 'large');
   edgeSelect.value = query.get('edge') ?? 'smooth';
   connectApplyButton(
     find<HTMLButtonElement>('[data-apply]'),

@@ -12,6 +12,12 @@
   margin-bottom: 10px;
 }
 
+.coast .choice kbd {
+  margin-left: 8px;
+  font: inherit;
+  opacity: 0.6;
+}
+
 .coast .keys {
   margin: 0;
   color: var(--muted);
@@ -24,6 +30,10 @@
 @media (max-width: 600px) {
   .coast .operator {
     width: auto;
+  }
+
+  .coast .choice kbd {
+    display: none;
   }
 
   .coast .operator .choice button {

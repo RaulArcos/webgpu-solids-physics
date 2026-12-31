@@ -147,7 +147,7 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - Living ground has one height per column, so there are no caves or overhangs once it is firm again. It also forgets how wet each grain was.
 - Floating solids do not feel the bottom of the sea. `demos/coast/barge.ts` adds that itself.
 - The water feels a barge as a plain box, which would dig its bow in at speed. The slope below the bow of a real one is a tilted fin, `bowArea` in `demos/coast/machinery.ts`. It only lifts when water runs against it.
-- Ships are driven only by the propellers, rudders and keels of the water engine, see `demos/coast/machinery.ts`. No code sets their speed or turn. What keeps them on the water in a hard turn is weight: a deep draught, `low` ballast, and bilge keels that have to push water up and down before the boat can roll or jump. In a sea of 1.7 m, waves run at about 4 m/s, and a wide hull like the container ship cannot get past its own bow wave. More thrust does not change that.
+- Ships are driven only by the propellers, rudders and keels of the water engine, see `demos/coast/machinery.ts`. No code sets their speed or turn. What keeps them on the water in a hard turn is weight: a deep draught, `low` ballast, and bilge keels that have to push water up and down before the boat can roll or jump. In a sea of 2.3 m, waves run at less than 5 m/s, and a wide hull like the container ship cannot get past its own bow wave. More thrust does not change that.
 - All vessels together may have 96 propellers and fins.
 - Loose colliders and bodies pass through each other. The excavator checks its own arm against the skip.
 - Moving an arm does not push the machine back, only what the arm touches does.
@@ -159,11 +159,11 @@ Both engines have the same grid, substep and mass unit, and their nodes line up.
 - The outline of a heap is still a little bumpy up close, because edges are drawn from single particles.
 - The pattern stays in place under resting material and moves along with moving material. It blends between the two as material starts or stops.
 - The first visit to a page with water takes a while on Windows, because the shaders have to be compiled: 5 to 6 seconds for `demos/coast` on the laptop used for the table in the README. After that the browser remembers them. `gpu/pipeline.ts` compiles them side by side. Calling a long function in several places of a shader makes it much worse, because compilers paste it in every time.
-- `load` and positions of solids reach the page a few frames late. Springs that use them, like the moorings in `demos/coast/barge.ts`, have to get softer when frames take long.
+- `load` and positions of solids reach the page a few frames late. `poseOf` makes up for that by going on with the last known motion, so it is only wrong by what has hit the machine since. Springs that use them, like the moorings in `demos/coast/barge.ts`, have to get softer when frames take long.
 
 ## Levels
 
-`demos/offroad/stage.ts` shows a `Level`: the ground, the soils, the places and what is parked where. `course.ts` next to it is the off-road course. A new one needs no more than such a file and a page that opens it. Its wooden ramps (`ramps.ts`) are part of the ground, with a mesh of the same shape on top, so nothing can go below them.
+`demos/offroad/stage.ts` shows a `Level`: the ground, the soils, the places and what is parked where. `course.ts` next to it is the off-road course. A new one needs no more than such a file and a page that opens it. Its wooden ramps (`ramps.ts`) are part of the ground, with a mesh of the same shape on top, so nothing can go below them. `seats.ts` has the place on each vehicle that the on-board camera looks from.
 
 ## Playing with others
 

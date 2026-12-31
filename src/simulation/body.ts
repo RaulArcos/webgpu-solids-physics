@@ -2,6 +2,7 @@ import { SolidsError } from '../errors';
 import { NO_ROTATION, rotateVector, type Quaternion } from '../math/quaternion';
 import { add, scale, subtract, type Vec3 } from '../math/vec3';
 import { massProperties, type Collider } from './collider';
+import type { Motion } from './pose';
 
 /**
  * A machine made of several colliders that move as one, such as a digger. Give each of them this as
@@ -9,9 +10,14 @@ import { massProperties, type Collider } from './collider';
  * part of the machine. Together their densities decide how heavy it is and where it tips over.
  */
 export interface Body {
-  /** Follows the machine, a few frames late. Assign a new value to put it somewhere else. */
+  /**
+   * Follows the machine, a few frames late: `poseOf` knows where it is by now. Assign a new value to put
+   * it somewhere else.
+   */
   position: Vec3;
   rotation?: Quaternion;
+  /** How it moves, as late as its `position`. Set by the engine. */
+  motion?: Motion;
   /** Extra push in newtons at the centre of mass, in world directions. */
   force?: Vec3;
   /** Extra turning force in newton metres around the world axes. */

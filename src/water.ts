@@ -6,6 +6,7 @@
  */
 import { compileTogether } from './gpu/pipeline';
 import { SolidsError } from './errors';
+import { NO_ROTATION } from './math/quaternion';
 import type { Vec3 } from './math/vec3';
 import {
   resolvePerformance,
@@ -18,7 +19,7 @@ import { resolveAppearance, type AppearanceOptions } from './rendering/appearanc
 import type { Model } from './rendering/model';
 import type { CameraFrame } from './rendering/orbit-camera';
 import { SolidsRenderer } from './rendering/solids-renderer';
-import type { Load } from './simulation/body';
+import type { Body, Load } from './simulation/body';
 import type { Collider } from './simulation/collider';
 import { completeConfig, stepSeconds, type SharedGrid } from './simulation/config';
 import { EmitterFlow } from './simulation/emitter';
@@ -30,6 +31,7 @@ import type {
 } from './simulation/granular-simulation';
 import { BLOCK_SIZE, FIRST_BORROWED } from './simulation/layouts';
 import { grainCapacity, type HeldBox, type SeabedPicture } from './simulation/living-land';
+import type { Pose } from './simulation/pose';
 import { isFilled } from './simulation/seeding';
 import { toLand, type Hold, type TerrainOptions } from './simulation/terrain';
 
@@ -120,6 +122,8 @@ interface Running {
   readonly pile: Pile;
   readonly simulation: GranularSimulation;
   readonly renderer: SolidsRenderer;
+  /** Seconds simulated so far, the same as in the water. */
+  time: number;
 }
 
 /** Loose material in a tank of water. Can be used by one simulation at a time. */
@@ -161,6 +165,16 @@ export class SolidsLayer {
    */
   loadOn(collider: BorrowedCollider): Load | undefined {
     return this.#running?.simulation.colliders.bodies.loadOn(collider);
+  }
+
+  /**
+   * Where a body is at a simulated second. For the next picture, that is `water.pictureTime`. Its own
+   * `position` comes back from the GPU a few frames late, which makes a camera that follows something
+   * fast stutter. This makes up for that. For a collider of the water, ask `water.poseOf`.
+   */
+  poseOf(solid: Body | Collider, time: number): Pose {
+    const { position, rotation = NO_ROTATION } = solid;
+    return this.#running?.simulation.colliders.poseAt(solid, time) ?? { position, rotation };
   }
 
   /**
@@ -225,7 +239,8 @@ export class SolidsLayer {
       return { simulation, renderer };
     });
     const { simulation, renderer } = result;
-    this.#running = { pile, simulation, renderer };
+    const running: Running = { pile, simulation, renderer, time: 0 };
+    this.#running = running;
 
     // The water waits for it, but may fail before that.
     compiled.catch(() => undefined);
@@ -246,6 +261,7 @@ export class SolidsLayer {
         }
         renderer.setColliders(simulation.colliders.slots, frame.slots);
         const seconds = frame.substeps * host.timeStep;
+        running.time += seconds;
         if (!land) pile.emit(simulation, this.#emitterFlow, this.emitters, seconds);
         simulation.beginFrame(encoder);
       },
@@ -262,7 +278,7 @@ export class SolidsLayer {
         const [color, distance] = renderer.render(encoder, camera, size, ahead * steps);
         simulation.colliders.recordRead(encoder);
         // The frame is submitted before any promise gets its turn.
-        void Promise.resolve().then(() => simulation.colliders.finishRead());
+        void Promise.resolve().then(() => simulation.colliders.finishRead(running.time));
         return { color: color!, distance: distance! };
       },
       // Water right on top of the grains would count as squeezed, and jump up.

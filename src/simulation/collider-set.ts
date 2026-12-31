@@ -1,3 +1,4 @@
+import { Readback } from '../gpu/readback';
 import { StructArray } from '../gpu/struct';
 import {
   angularVelocity,
@@ -7,6 +8,7 @@ import {
   type Quaternion,
 } from '../math/quaternion';
 import { add, scale, subtract, type Vec3 } from '../math/vec3';
+import type { Body } from './body';
 import { BodySet } from './body-set';
 import {
   boundingRadius,
@@ -18,6 +20,7 @@ import {
 } from './collider';
 import { PARTICLES_PER_CELL, type SimulationConfig } from './config';
 import { ColliderLayout, MAX_COLLIDERS } from './layouts';
+import { poseAt, type Pose, type Sighting } from './pose';
 
 const WATER_DENSITY = 1000;
 const NONE: Vec3 = [0, 0, 0];
@@ -33,6 +36,10 @@ interface Slot {
   torque: Vec3;
   /** Whether the GPU still needs a zero velocity for a solid that stopped moving. */
   moving: boolean;
+  /** Number of the last read that began before a pose was set from here, and so has the old one. */
+  changedAt: number;
+  /** Null until its pose has come back from the GPU. */
+  seen: Sighting | null;
 }
 
 /**
@@ -46,11 +53,9 @@ export class ColliderSet {
   readonly bodies: BodySet;
   readonly #device: GPUDevice;
   readonly #config: SimulationConfig;
-  readonly #readback: GPUBuffer;
+  readonly #readback: Readback;
   readonly #slots: (Slot | null)[];
-  #reading = false;
-  /** Slots with a pose set from here since the last read began, which knows only the old one. */
-  readonly #changed = new Set<number>();
+  #reads = 0;
 
   /** `capacity` is how many slots to use. The rest is left for others to fill in. */
   constructor(
@@ -63,17 +68,13 @@ export class ColliderSet {
     this.#config = config;
     this.bodies = new BodySet(device, config);
     const size = ColliderLayout.size * MAX_COLLIDERS;
-    const { STORAGE, COPY_DST, COPY_SRC, MAP_READ } = GPUBufferUsage;
+    const { STORAGE, COPY_DST, COPY_SRC } = GPUBufferUsage;
     this.buffer = device.createBuffer({
       label: 'colliders',
       size,
       usage: STORAGE | COPY_DST | COPY_SRC,
     });
-    this.#readback = device.createBuffer({
-      label: 'collider readback',
-      size,
-      usage: MAP_READ | COPY_DST,
-    });
+    this.#readback = new Readback(device, 'colliders', [{ buffer: this.buffer, size }]);
   }
 
   /** The collider in each slot, in the order the shaders see them. */
@@ -106,6 +107,8 @@ export class ColliderSet {
         force: collider.force ?? NONE,
         torque: collider.torque ?? NONE,
         moving: false,
+        changedAt: 0,
+        seen: null,
       };
       this.#upload(index, [0, 0, 0], [0, 0, 0]);
     }
@@ -132,24 +135,23 @@ export class ColliderSet {
   /** Records a copy of the colliders. Call `finishRead` after submitting. */
   recordRead(encoder: GPUCommandEncoder): void {
     this.bodies.recordRead(encoder);
-    if (!this.#reading) encoder.copyBufferToBuffer(this.buffer, 0, this.#readback, 0);
+    if (this.#slots.some((slot) => slot && isLoose(slot.collider))) this.#readback.record(encoder);
   }
 
-  finishRead(): void {
-    this.bodies.finishRead();
-    if (this.#reading || !this.#slots.some((slot) => slot && isLoose(slot.collider))) return;
-    this.#reading = true;
-    this.#changed.clear();
-    this.#readback.mapAsync(GPUMapMode.READ).then(
-      () => {
-        const data = new Float32Array(this.#readback.getMappedRange().slice(0));
-        this.#readback.unmap();
-        this.#reading = false;
-        this.#applyPoses(data);
-      },
-      // Mapping only fails when the buffer or device is destroyed, and then nobody needs the data.
-      () => undefined,
-    );
+  /** `time` is the simulated second that the copy is from. */
+  finishRead(time: number): void {
+    this.bodies.finishRead(time);
+    const read = ++this.#reads;
+    this.#readback.finish((data) => this.#applyPoses(data, read, time));
+  }
+
+  /** Where a body or a loose collider is at a simulated second, or null if only you move it. */
+  poseAt(solid: Body | Collider, time: number): Pose | null {
+    const slot = this.#slots.find((slot) => slot?.collider === solid);
+    if (!slot) return this.bodies.poseAt(solid, time);
+    // Moved from outside, it is where it was put.
+    if (!slot.seen || solid.position !== slot.position) return null;
+    return poseAt(solid, slot.seen, time);
   }
 
   destroy(): void {
@@ -209,7 +211,8 @@ export class ColliderSet {
   #upload(index: number, velocity: Vec3, spin: Vec3): void {
     const slot = this.#slots[index];
     if (!slot) return;
-    this.#changed.add(index);
+    slot.changedAt = this.#reads;
+    slot.seen = null;
 
     const { collider } = slot;
     const { position, rotation } = inWorld(slot);
@@ -235,12 +238,11 @@ export class ColliderSet {
     this.#device.queue.writeBuffer(this.buffer, index * ColliderLayout.size, data.data);
   }
 
-  #applyPoses(data: Float32Array): void {
-    const { cellSize, tankOrigin } = this.#config;
+  #applyPoses(data: Float32Array, read: number, time: number): void {
+    const { cellSize, tankOrigin, timeStep } = this.#config;
     const { offsets, size } = ColliderLayout;
     this.#slots.forEach((slot, index) => {
-      if (this.#changed.has(index)) return;
-      if (!slot || !isLoose(slot.collider)) return;
+      if (!slot || !isLoose(slot.collider) || slot.changedAt >= read) return;
       // The user moved it while the read was on its way. The next update uploads that.
       if (slot.collider.position !== slot.position) return;
       const start = (index * size) / 4;
@@ -257,6 +259,13 @@ export class ColliderSet {
         at(rotation + 8),
         at(rotation + 12),
       ];
+      const { velocity, angularVelocity: spin } = offsets;
+      const vector = (offset: number): Vec3 => [at(offset), at(offset + 4), at(offset + 8)];
+      slot.collider.motion = {
+        velocity: scale(vector(velocity), cellSize / timeStep),
+        spin: scale(vector(spin), 1 / timeStep),
+      };
+      slot.seen = { motion: slot.collider.motion, time };
     });
   }
 }

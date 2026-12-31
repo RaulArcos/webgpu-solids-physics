@@ -46,71 +46,67 @@ export interface ShipType {
 export const SHIPS = {
   dinghy: {
     size: [5.2, 2.3, 2.3],
-    draught: 0.62,
+    draught: 0.78,
     berth: [4, -44.4],
     machinery: {
-      thrust: 42_000,
+      thrust: 75_000,
       propellers: 1,
       propellerRadius: 0.35,
       rudderArea: 0,
       keelArea: 0.8,
       keels: [-0.3],
-      shaftSlope: 0.15,
-      trimArea: 0.4,
-      bilgeArea: 2,
+      shaftSlope: 0.1,
+      trimArea: 0.1,
     },
-    aft: 0.09,
+    aft: -0.2,
     response: 0.2,
     driver: { turnRate: 1.1, grip: 8, gain: 0.8 },
     look: { model: 'dinghy', paint: '#a5402d' },
   },
   workboat: {
     size: [8.6, 3.4, 3.3],
-    draught: 0.95,
+    draught: 1.1,
     low: 0.4,
     berth: [-7, -45],
     machinery: {
-      thrust: 110_000,
+      thrust: 210_000,
       propellers: 1,
       propellerRadius: 0.45,
       rudderArea: 1.2,
       keelArea: 2.4,
-      bilgeArea: 5,
-      shaftSlope: 0.25,
+      shaftSlope: 0.1,
     },
-    aft: 0.17,
+    aft: -0.3,
     look: { model: 'workboat', paint: '#1f4e6b' },
   },
   // Pumps water out of the sea, and throws it at the beach or into something.
   fireboat: {
     size: [10.4, 3.7, 3.7],
-    draught: 1,
+    draught: 1.15,
     low: 0.4,
     berth: [-22, -46],
     machinery: {
-      thrust: 170_000,
+      thrust: 300_000,
       propellers: 2,
       propellerRadius: 0.42,
       rudderArea: 1.6,
       keelArea: 3.2,
-      bilgeArea: 6,
-      shaftSlope: 0.25,
+      shaftSlope: 0.1,
     },
-    aft: 0.17,
+    aft: -0.3,
     look: { model: 'workboat', paint: '#a8261d' },
     cannon: [2.4, 1.15],
   },
   freighter: {
     size: [15, 3.8, 4.8],
-    draught: 1.05,
+    draught: 1.15,
     berth: [0, -57],
     machinery: {
-      thrust: 220_000,
+      thrust: 200_000,
       propellers: 2,
       propellerRadius: 0.5,
       rudderArea: 1.8,
       keelArea: 3,
-      bilgeArea: 10,
     },
     aft: 0.15,
     look: { model: 'freighter', paint: '#2b3a42' },
@@ -145,15 +141,15 @@ export const SHIPS = {
     aft: 0.3,
     look: { model: 'freighter', paint: '#7f878d', isFrigate: true },
   },
-  // For races: more thrust than three times its weight, and lead in its keels to stay on the water.
+  // For races: two and a half times as much thrust as weight, and lead in its keels to stay on the water.
   catamaran: {
-    size: [9, 2.4, 3.8],
-    draught: 0.8,
-    felt: 0.25,
+    size: [9.6, 2.8, 4.2],
+    draught: 1.1,
+    felt: 0.45,
     low: 0.4,
     berth: [12, -52],
     machinery: {
-      thrust: 180_000,
+      thrust: 270_000,
       propellers: 2,
       // Small and fast, so that they still push at full speed.
       propellerRadius: 0.22,
@@ -161,12 +157,9 @@ export const SHIPS = {
       rudderArea: 0,
       keelArea: 1.1,
       keels: [-0.15],
-      shaftSlope: 0.1,
-      trimArea: 0.3,
-      bilgeArea: 0.8,
       twist: 0.6,
     },
-    aft: 0.2,
+    aft: -0.4,
     response: 0.12,
     driver: { turnRate: 1.2, grip: 14, gain: 1.1 },
     look: { model: 'catamaran', paint: '#d9531e' },
@@ -191,6 +184,9 @@ export type ShipName = keyof typeof SHIPS;
 
 /** Metres of a hull that the water feels. With all of it, a ship would push the shallow sea ahead of it. */
 const FELT = 0.42;
+
+/** Share of a hull that its shape carries, and not the water that the particles press against it. */
+const STEADY = 0.7;
 
 /** How thick the sides of a hopper are drawn. */
 const WALL = 0.42;
@@ -233,8 +229,8 @@ const GRAVITY = 9.81;
 const WATER_DENSITY = 1000;
 /** m/s. Anything faster means that it was put somewhere else. */
 const FASTEST = 60;
-/** Seconds without a new pose from the GPU after which it is standing still. */
-const NEWS_SECONDS = 0.4;
+/** Seconds that the speed of a boat is averaged over. */
+const FEELING_SECONDS = 0.15;
 
 /** What a ship floats in, and what it can run aground on. */
 export interface Waters {
@@ -268,7 +264,6 @@ export class Ship implements Obstacle {
   #cargo = 0;
   /** What the machinery really does. */
   #pulled: readonly [throttle: number, rudder: number] = [0, 0];
-  #sinceNews = 0;
   #frame = FULL_STRENGTH_FRAME;
 
   constructor(
@@ -299,7 +294,7 @@ export class Ship implements Obstacle {
       visible: false,
       // Its flat bottom is thinner than what the grid can tell from the water around it, so it is
       // carried by the water that its shape pushes away.
-      steady: isHopper,
+      steady: isHopper || STEADY,
       // There is too little water below the big ones to get out of their way.
       keelGap: isHopper ? 0 : Math.max(draught - felt, 0),
       ballast,
@@ -403,7 +398,8 @@ export class Ship implements Obstacle {
     this.#throttle += (throttle - this.#throttle) * follow;
     this.#rudder += (this.#steer(rudder) - this.#rudder) * follow;
     this.#weigh(weight, elapsed);
-    this.#measure(elapsed);
+    this.#frame += (elapsed - this.#frame) * 0.1;
+    this.#feel(elapsed);
 
     const { berth } = this.type;
     const { heading } = this;
@@ -492,16 +488,21 @@ export class Ship implements Obstacle {
     this.#cargo += (pressing - this.#cargo) * (1 - Math.exp(-elapsed / WEIGHING_SECONDS));
   }
 
-  /** Works out how it moves from its changing pose. */
+  /** How it moves, averaged over a moment, as the waves shake it. */
+  #feel(elapsed: number): void {
+    const { motion, density } = this.collider;
+    if (!motion || density === undefined) return;
+    const share = 1 - Math.exp(-elapsed / FEELING_SECONDS);
+    this.#velocity = this.#velocity.map(
+      (speed, axis) => speed + (motion.velocity[axis]! - speed) * share,
+    ) as unknown as Vec3;
+    this.#turnRate += (motion.spin[1] - this.#turnRate) * share;
+  }
+
+  /** The same while someone else drives it, from its changing pose. */
   #measure(elapsed: number): void {
     const { position } = this.collider;
     const { heading } = this;
-    this.#frame += (elapsed - this.#frame) * 0.1;
-    // Poses come back from the GPU a few frames late, and not in every frame.
-    this.#sinceNews += elapsed;
-    if (position === this.#last && this.#sinceNews < NEWS_SECONDS) return;
-    const passed = this.#sinceNews;
-    this.#sinceNews = 0;
     const step = [0, 1, 2].map((axis) => position[axis]! - this.#last[axis]!);
     const turn = Math.atan2(
       Math.sin(heading - this.#lastHeading),
@@ -509,12 +510,12 @@ export class Ship implements Obstacle {
     );
     this.#last = position;
     this.#lastHeading = heading;
-    if (Math.hypot(...step) > FASTEST * passed) return;
-    const share = 1 - Math.exp(-passed / 0.15);
+    if (Math.hypot(...step) > FASTEST * elapsed) return;
+    const share = 1 - Math.exp(-elapsed / FEELING_SECONDS);
     this.#velocity = this.#velocity.map(
-      (speed, axis) => speed + (step[axis]! / passed - speed) * share,
+      (speed, axis) => speed + (step[axis]! / elapsed - speed) * share,
     ) as unknown as Vec3;
-    this.#turnRate += (turn / passed - this.#turnRate) * share;
+    this.#turnRate += (turn / elapsed - this.#turnRate) * share;
   }
 
   /** Holds it up where there is too little water, and pushes it back from walls. */

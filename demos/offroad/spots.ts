@@ -5,7 +5,7 @@ import type { Level } from './level';
 
 /** Metres between machines, and between a hull and the ground below it. */
 const ROOM = 1.5;
-const BELOW_KEEL = 0.3;
+const BELOW_KEEL = 0.6;
 /** Metres above the sea from which it counts as land, and the steepest place there, up and down over it. */
 const DRY = 0.15;
 const UNEVEN = 0.9;

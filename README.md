@@ -76,6 +76,8 @@ solids.colliders.push(left, right);
 right.belt = -1; // Turns on the spot.
 ```
 
+The `position` and `motion` of a body come back from the GPU a few frames late. For a camera that follows a machine, ask `solids.poseOf(body)` where it is in the next picture, or `layer.poseOf(body, water.pictureTime)` together with water. `camera.eye` looks out of a seat.
+
 [`demos/excavator`](demos/excavator) is a digger you can drive, with hydraulics that give way when the ground is too hard, and a skip that weighs what you load. A tank holds 64 colliders and 8 bodies, or 40 colliders together with water.
 
 Tracks stand on the soil as real ones do: wide ones on firm sand sink in a few centimetres, narrow ones get stuck in mud. How much a soil bears follows from its `friction` and `cohesion`. For wheels, say where the axles are and which way they point:

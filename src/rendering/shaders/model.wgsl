@@ -31,6 +31,13 @@ fn tilt(lift: vec3f, v: vec3f) -> vec3f {
   return v + cross(vec3f(-lift.z, 0.0, lift.y), v);
 }
 
+// Where a body has turned to by the time of the frame, which can be a part of a substep after the solver.
+fn rotationNow(body: u32) -> vec4f {
+  let half = 0.5 * frame.lead * bodies[body].spin;
+  let own = bodies[body].rotation;
+  return normalize(own + vec4f(half * own.w + cross(half, own.xyz), -dot(half, own.xyz)));
+}
+
 fn worldPosition(index: u32, local: vec3f) -> vec3f {
   let position = instances[index].position + turned(instances[index].rotation, local);
   let body = instances[index].body;
@@ -39,10 +46,12 @@ fn worldPosition(index: u32, local: vec3f) -> vec3f {
   }
   // The GPU has the newest pose, so the parts never lag behind the grains around them.
   let lift = bodies[body - 1u].lift;
-  let origin = bodies[body - 1u].position + bodies[body - 1u].velocity * frame.lead +
-    vec3f(0.0, lift.x, 0.0);
-  return origin * frame.cellSize + frame.tankMin +
-    tilt(lift, turned(bodies[body - 1u].rotation, position));
+  // The velocity is that of the centre of mass, which the rest swings around.
+  let mass = bodies[body - 1u].centerOfMass;
+  let center = bodies[body - 1u].position + turned(bodies[body - 1u].rotation, mass) +
+    bodies[body - 1u].velocity * frame.lead + vec3f(0.0, lift.x, 0.0);
+  return center * frame.cellSize + frame.tankMin +
+    tilt(lift, turned(rotationNow(body - 1u), position - mass * frame.cellSize));
 }
 
 fn worldNormal(index: u32, local: vec3f) -> vec3f {
@@ -51,7 +60,7 @@ fn worldNormal(index: u32, local: vec3f) -> vec3f {
   if (body == 0u) {
     return normal;
   }
-  return normalize(tilt(bodies[body - 1u].lift, turned(bodies[body - 1u].rotation, normal)));
+  return normalize(tilt(bodies[body - 1u].lift, turned(rotationNow(body - 1u), normal)));
 }
 
 @vertex

@@ -1,7 +1,8 @@
 import { SolidsError } from '../errors';
+import { Readback } from '../gpu/readback';
 import { StructArray } from '../gpu/struct';
-import { angularVelocity, NO_ROTATION, type Quaternion } from '../math/quaternion';
-import { length, scale, subtract, type Vec3 } from '../math/vec3';
+import { angularVelocity, NO_ROTATION, rotateVector, type Quaternion } from '../math/quaternion';
+import { add, cross, length, scale, subtract, type Vec3 } from '../math/vec3';
 import { compoundMass, type Body, type Load } from './body';
 import { isLoose, type Collider, type Suspension, type TrackCollider } from './collider';
 import { PARTICLES_PER_CELL, type SimulationConfig } from './config';
@@ -14,6 +15,7 @@ import {
   MAX_BORROWED,
   MAX_COLLIDERS,
 } from './layouts';
+import { poseAt, type Pose, type Sighting } from './pose';
 
 const NONE: Vec3 = [0, 0, 0];
 const ATTACHMENTS_SIZE = AttachmentLayout.size * MAX_COLLIDERS;
@@ -47,6 +49,12 @@ interface Placed {
   readonly startPosition: Vec3;
   readonly startRotation: Quaternion;
   isGuided: boolean;
+  /** Metres, relative to the body. */
+  centerOfMass: Vec3;
+  /** Number of the last read that began before a pose was set from here, and so has the old one. */
+  changedAt: number;
+  /** Null until its pose has come back from the GPU. */
+  seen: Sighting | null;
 }
 
 /**
@@ -60,7 +68,7 @@ export class BodySet {
   readonly bodyBuffer: GPUBuffer;
   readonly #device: GPUDevice;
   readonly #config: SimulationConfig;
-  readonly #readback: GPUBuffer;
+  readonly #readback: Readback;
   readonly #attached: (Attached | null)[] = Array.from({ length: MAX_COLLIDERS }, () => null);
   readonly #bodies: (Placed | null)[] = Array.from({ length: MAX_BODIES }, () => null);
   /** Solids of another engine. Their poses come after those of the bodies. */
@@ -69,14 +77,12 @@ export class BodySet {
   #active = false;
   /** Parts jump to where they are after a restart, instead of being swept there. */
   #isRestarted = false;
-  #reading = false;
-  /** Goes up whenever a pose is set from here, so older readbacks can be ignored. */
-  #revision = 0;
+  #reads = 0;
 
   constructor(device: GPUDevice, config: SimulationConfig) {
     this.#device = device;
     this.#config = config;
-    const { STORAGE, COPY_DST, COPY_SRC, MAP_READ } = GPUBufferUsage;
+    const { STORAGE, COPY_DST, COPY_SRC } = GPUBufferUsage;
     const usage = STORAGE | COPY_DST | COPY_SRC;
     this.attachmentBuffer = device.createBuffer({
       label: 'attachments',
@@ -88,11 +94,10 @@ export class BodySet {
       size: BODIES_SIZE + BodyLayout.size * MAX_BORROWED,
       usage,
     });
-    this.#readback = device.createBuffer({
-      label: 'body readback',
-      size: ATTACHMENTS_SIZE + BODIES_SIZE,
-      usage: MAP_READ | COPY_DST,
-    });
+    this.#readback = new Readback(device, 'body', [
+      { buffer: this.attachmentBuffer, size: ATTACHMENTS_SIZE },
+      { buffer: this.bodyBuffer, size: BODIES_SIZE },
+    ]);
   }
 
   /** Whether any collider needs the extra work on the GPU. */
@@ -159,26 +164,23 @@ export class BodySet {
 
   /** Records a copy of poses and loads. Call `finishRead` after submitting. */
   recordRead(encoder: GPUCommandEncoder): void {
-    if (this.#reading || !this.#isRead) return;
-    encoder.copyBufferToBuffer(this.attachmentBuffer, 0, this.#readback, 0, ATTACHMENTS_SIZE);
-    encoder.copyBufferToBuffer(this.bodyBuffer, 0, this.#readback, ATTACHMENTS_SIZE, BODIES_SIZE);
+    if (this.#isRead) this.#readback.record(encoder);
   }
 
-  finishRead(): void {
-    if (this.#reading || !this.#isRead) return;
-    this.#reading = true;
-    const revision = this.#revision;
-    this.#readback.mapAsync(GPUMapMode.READ).then(
-      () => {
-        const data = new Float32Array(this.#readback.getMappedRange().slice(0));
-        this.#readback.unmap();
-        this.#reading = false;
-        this.#applyLoads(data);
-        if (revision === this.#revision) this.#applyPoses(data);
-      },
-      // Mapping only fails when the buffer or device is destroyed, and then nobody needs the data.
-      () => undefined,
-    );
+  /** `time` is the simulated second that the copy is from. */
+  finishRead(time: number): void {
+    const read = ++this.#reads;
+    this.#readback.finish((data) => {
+      this.#applyLoads(data);
+      this.#applyPoses(data, read, time);
+    });
+  }
+
+  /** Where a body is at a simulated second, or null if only you move it. */
+  poseAt(body: Posed, time: number): Pose | null {
+    const placed = this.#bodies.find((placed) => placed?.body === body);
+    if (!placed?.seen || placed.body.guided || body.position !== placed.position) return null;
+    return poseAt(body, placed.seen, time);
   }
 
   destroy(): void {
@@ -196,7 +198,16 @@ export class BodySet {
       }
       const { position, rotation = NO_ROTATION } = body;
       const start = { startPosition: position, startRotation: rotation };
-      const placed = { body, position, rotation, ...start, isGuided: false };
+      const placed: Placed = {
+        body,
+        position,
+        rotation,
+        ...start,
+        isGuided: false,
+        centerOfMass: NONE,
+        changedAt: 0,
+        seen: null,
+      };
       this.#bodies[index] = placed;
       this.#uploadPose(placed);
     }
@@ -214,6 +225,7 @@ export class BodySet {
 
     const { cellSize, timeStep } = this.#config;
     const { mass, centerOfMass, inverseInertia } = compoundMass(parts);
+    placed.centerOfMass = centerOfMass;
     const particle = this.#particleMass();
     const toPush = timeStep ** 2 / (particle * cellSize);
     const values = new StructArray(BodyLayout);
@@ -251,7 +263,8 @@ export class BodySet {
 
   /** Everything before `centerOfMass`. The GPU changes this part itself. */
   #uploadPose(placed: Placed): void {
-    this.#revision++;
+    placed.changedAt = this.#reads;
+    placed.seen = null;
     this.#writePose(this.#bodies.indexOf(placed), placed.position, placed.rotation);
   }
 
@@ -377,26 +390,26 @@ export class BodySet {
     });
   }
 
-  #applyPoses(data: Float32Array): void {
-    const { cellSize, tankOrigin } = this.#config;
+  #applyPoses(data: Float32Array, read: number, time: number): void {
+    const { cellSize, tankOrigin, timeStep } = this.#config;
     const { offsets, size } = BodyLayout;
     this.#bodies.forEach((placed, index) => {
-      // The user moved it while the read was on its way. The next update uploads that.
-      if (!placed || placed.body.guided || placed.body.position !== placed.position) return;
+      if (!placed || placed.changedAt >= read) return;
       const start = (ATTACHMENTS_SIZE + index * size) / 4;
-      const [x, y, z] = scale(vectorAt(data, start + offsets.position / 4), cellSize);
+      const at = (offset: number, unit: number) => scale(vectorAt(data, start + offset / 4), unit);
       const turn = start + offsets.rotation / 4;
-      placed.body.position = placed.position = [
-        x + tankOrigin[0],
-        y + tankOrigin[1],
-        z + tankOrigin[2],
-      ];
-      placed.body.rotation = placed.rotation = [
-        data[turn]!,
-        data[turn + 1]!,
-        data[turn + 2]!,
-        data[turn + 3]!,
-      ];
+      const rotation: Quaternion = [data[turn]!, data[turn + 1]!, data[turn + 2]!, data[turn + 3]!];
+      const spin = at(offsets.spin, 1 / timeStep);
+      const ofMass = at(offsets.velocity, cellSize / timeStep);
+      // The place that the pose is about swings around the centre of mass.
+      const swing = cross(spin, rotateVector(rotation, placed.centerOfMass));
+      const motion = { velocity: subtract(ofMass, swing), spin };
+      placed.body.motion = motion;
+      // The user moved it while the read was on its way. The next update uploads that.
+      if (placed.body.guided || placed.body.position !== placed.position) return;
+      placed.body.position = placed.position = add(at(offsets.position, cellSize), tankOrigin);
+      placed.body.rotation = placed.rotation = rotation;
+      placed.seen = { motion, time };
     });
   }
 

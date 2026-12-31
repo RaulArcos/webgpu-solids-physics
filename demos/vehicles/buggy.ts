@@ -207,6 +207,21 @@ const SEAT: Finish = ['#3a3f45', 0.1];
 const STEEL: Finish = ['#9a9ea2', 0.6];
 const LAMP: Finish = ['#fff3c8', 0.9];
 
+/** A ring on three spokes that leans towards the driver. */
+export function drawSteeringWheel(mesh: MeshBuilder, [x, y, z]: Vec3): void {
+  const [radius, lean, sides] = [0.17, 0.45, 16];
+  const at = (share: number): Vec3 => {
+    const angle = share * 2 * Math.PI;
+    const up = radius * Math.cos(angle);
+    return [x + up * Math.sin(lean), y + up * Math.cos(lean), z + radius * Math.sin(angle)];
+  };
+  for (let i = 0; i < sides; i++) {
+    mesh.cylinder(at(i / sides), at((i + 1) / sides), 0.016, DARK, 8);
+  }
+  for (const share of [0.25, 0.5, 0.75]) mesh.cylinder([x, y, z], at(share), 0.012, STEEL, 6);
+  mesh.cylinder([x, y, z], [x + 0.25, y - 0.14, z], 0.02, TUBE, 8);
+}
+
 /** With the engine at the back, and a cage around two seats. */
 function drawFrame(): Mesh {
   const mesh = new MeshBuilder();
@@ -245,7 +260,7 @@ function drawFrame(): Mesh {
   ] as const) {
     tube([x, y, -0.5], [x, y, 0.5]);
   }
-  mesh.cylinder([0.42, 0.98, -0.27], [0.36, 1.02, -0.27], 0.16, DARK, 16);
+  drawSteeringWheel(mesh, [0.39, 1, -0.27]);
   // A flag on a rod, which shows it behind a dune.
   tube([-1.6, 0.9, 0.3], [-1.72, 2.6, 0.3], 0.012);
   mesh.box([-1.9, 2.48, 0.3], [0.36, 0.22, 0.012], ['#e8b93a', 0.2]);

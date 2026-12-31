@@ -1,6 +1,6 @@
 import type { Mesh, Vec3 } from 'webgpu-solids-physics';
 import { MeshBuilder, type Finish } from '../excavator/mesh-builder';
-import type { BuggyType } from './buggy';
+import { drawSteeringWheel, type BuggyType } from './buggy';
 
 /** For desert races: wider and lower than the one for the dunes, with three times the power, tyres that stick and a floor that sucks it down. */
 export const RACING_BUGGY: BuggyType = {
@@ -116,6 +116,6 @@ function drawRacer(): Mesh {
   }
   mesh.plate([-2.2, 1.56], [-1.8, 1.48], 0.03, -0.75, 0.75, PAINT);
   for (const z of [-0.75, 0.75]) mesh.box([-2, 1.52, z], [0.5, 0.24, 0.02], STRIPE);
-  mesh.cylinder([0.4, 1, -0.27], [0.34, 1.04, -0.27], 0.16, DARK, 16);
+  drawSteeringWheel(mesh, [0.37, 1.02, -0.27]);
   return mesh.build();
 }

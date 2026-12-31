@@ -26,8 +26,11 @@ fn main() {
     let center = collider.center + params.borrowedShift + collider.velocity * done;
     bodies[MAX_BODIES + i].position = center;
     bodies[MAX_BODIES + i].rotation = collider.rotation;
-    bodies[MAX_BODIES + i].velocity = collider.velocity * pace;
-    bodies[MAX_BODIES + i].lift = collider.lift;
+    // Only for drawing, so together with how the waves move it.
+    let rise = collider.rise;
+    bodies[MAX_BODIES + i].velocity = (collider.velocity + vec3f(0.0, rise.x, 0.0)) * pace;
+    bodies[MAX_BODIES + i].spin = (collider.angularVelocity + vec3f(-rise.z, 0.0, rise.y)) * pace;
+    bodies[MAX_BODIES + i].lift = collider.lift + rise * done;
     grainColliders[own].shape = select(role, collider.shape, role == ROLE_SAME);
     grainColliders[own].center = center;
     grainColliders[own].extent = collider.extent;

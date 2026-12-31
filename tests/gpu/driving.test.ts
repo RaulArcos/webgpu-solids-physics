@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { MaterialOptions } from '../../src';
+import type { Body, MaterialOptions } from '../../src';
 import { Truck } from '../../demos/vehicles/truck';
 import { SOILS } from '../../demos/excavator/terrain';
-import { Buggy } from '../../demos/vehicles/buggy';
+import { Buggy, DUNE_BUGGY } from '../../demos/vehicles/buggy';
 import { RACING_BUGGY } from '../../demos/vehicles/racing-buggy';
 import { Bulldozer } from '../../demos/vehicles/bulldozer';
 import { Loader } from '../../demos/vehicles/loader';
@@ -194,7 +194,8 @@ describe.skipIf(!device)('machines on soil', () => {
     const simulation = createField('sand', undefined, () => ({ height: GROUND, material: 0 }));
     const buggy = new Buggy([-8, GROUND, 0]);
     await play(simulation, buggy, 1.6, () => buggy.update({ ...HANDS_OFF, drive: 1 }, FRAME));
-    const { speed } = buggy;
+    // Over the ground, as the wheels still spin a little faster than that.
+    const speed = buggy.body.motion!.velocity[0];
     const [start] = buggy.body.position;
     let nose = 0;
     let time = 0;
@@ -274,6 +275,42 @@ describe.skipIf(!device)('machines on soil', () => {
     expect(buggy.heading).toBeGreaterThan(0.6);
     expect(buggy.heading).toBeLessThan(1.8);
     expect(rotateVector(buggy.rotation, [0, 1, 0])[1]).toBeGreaterThan(0.98);
+  });
+
+  it.each([
+    ['dune', DUNE_BUGGY],
+    ['racing', RACING_BUGGY],
+  ] as const)('let a %s buggy go straight on after a flick at full speed', async (_, type) => {
+    const pad = { width: 190, height: 6, depth: 30 };
+    const bumps = (x: number, z: number) => 0.04 * Math.sin(x * 0.9) * Math.cos(z * 0.7);
+    const simulation = createField(
+      'topsoil',
+      undefined,
+      (x, z) => ({ height: 2.5 + bumps(x, z), material: 0 }),
+      pad,
+      0.01,
+    );
+    const buggy = new Buggy([-90, 2.55, 0], type);
+    const motions: Body['motion'][] = [];
+    const go = (seconds: number, steer: number) =>
+      play(simulation, buggy, seconds, () => {
+        // On a page, the driver feels everything a few frames late.
+        const { motion } = buggy.body;
+        motions.push(motion);
+        const late = motions.at(-3);
+        if (late) buggy.body.motion = late;
+        buggy.update({ ...HANDS_OFF, drive: 1, steer }, FRAME);
+        buggy.body.motion = motion;
+      });
+    await go(3, 0);
+    expect(buggy.speed).toBeGreaterThan(18);
+    await go(0.2, 1);
+    await go(0.7, 0);
+    motions.length = 0;
+    await go(0.8, 0);
+    simulation.destroy();
+    const swing = Math.max(...motions.map((motion) => Math.abs(motion!.spin[1])));
+    expect(swing).toBeLessThan(0.35);
   });
 
   it('let a racing buggy hold a long bend at full throttle', async () => {

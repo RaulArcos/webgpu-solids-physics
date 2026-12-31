@@ -39,7 +39,7 @@ export const steadiestTurn = (
 /** Radians between the way that a tyre points and the way it goes, from which it only ploughs. */
 const PLOUGHING = 0.25;
 /** Share of a slide that the wheels turn back into, as the castor of a front axle makes them do. */
-const CASTOR = 1.2;
+const CASTOR = 0.6;
 /** Radians of it that are normal in a bend, and of a drift that the driver asks for with the wheel turned all the way. */
 const EASY_SLIDE = 0.06;
 const DRIFT = 0.35;
@@ -47,6 +47,11 @@ const DRIFT = 0.35;
 const DRIFTS = [0.12, 0.7] as const;
 /** Seconds of turning faster than the bend asks for that the wheels are turned back by, before the tail is out. */
 const CATCH = 0.6;
+/**
+ * The most of that at speed, as a share of what stops the turn at once. The same angle turns a fast machine much
+ * more, and the driver feels it a moment late, so with any more of it the machine would swing from side to side.
+ */
+const CALM = 1;
 /** m/s below which the wheels may be turned all the way anyhow, and from which they may not. */
 const CREEPING = 1;
 const ROLLING = 3;
@@ -85,7 +90,11 @@ export function feltBend(
   const bendRate = Math.sign(wanted) * Math.min(Math.abs(wanted * motion.ahead), steadiest * calm);
   const spare = Math.sign(motion.turning) * (motion.turning - bendRate);
   const caught =
-    motion.ahead > ROLLING ? Math.sign(motion.turning) * Math.max(spare, 0) * CATCH : 0;
+    motion.ahead > ROLLING
+      ? Math.sign(motion.turning) *
+        Math.max(spare, 0) *
+        Math.min(CATCH, (CALM * reach) / motion.ahead)
+      : 0;
   const angle = Math.atan(wanted * reach) + CASTOR * Math.sign(slide) * tooFar - caught;
   const held = Math.min(Math.max(angle, going - slip), going + slip);
   // No joint turns any further than that.

@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
+import type { Swell } from 'webgpu-water-physics';
 import { Barge, type Helm } from '../../demos/coast/barge';
 import { Ship, SHIPS, type ShipName } from '../../demos/vehicles/ships';
 import { Boundary } from '../../demos/offroad/boundary';
+import { waveAt } from '../../demos/shared/floating';
 import type { Place } from '../../demos/shared/shapes';
 import { rotateVector } from '../../src/math/quaternion';
 import { createTank } from './coupled-harness';
@@ -29,9 +31,14 @@ const WAVES = [
   { height: 0.07, length: 6.1, direction: [0.9, 0.7] },
 ] as const;
 
+const spreadOf = (values: readonly number[]): number => {
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
+};
+
 interface Trip {
   readonly spray?: boolean;
-  readonly hasWaves?: boolean;
+  readonly swell?: readonly Swell[];
   readonly from?: Place;
   /** Called in every frame, once the ship has set its own forces. */
   readonly guide?: (ship: Ship) => void;
@@ -41,7 +48,7 @@ interface Trip {
 async function sail(
   name: ShipName,
   course: readonly (Helm & { until: number })[],
-  { spray = false, hasWaves = false, from = AT_SEA, guide }: Trip = {},
+  { spray = false, swell = [], from = AT_SEA, guide }: Trip = {},
 ): Promise<Ship> {
   const ship = new Ship({ ...SHIPS[name], berth: from }, SEA);
   const window = { width: 44, depth: 26 };
@@ -56,7 +63,7 @@ async function sail(
       colliders: [ship.collider],
       emitters: ship.cannon ? [ship.cannon.emitter] : [],
       performance: { maxWaterDepth: 2.6 },
-      ...(hasWaves && { swell: WAVES }),
+      swell,
     },
     {
       world: WORLD,
@@ -137,7 +144,7 @@ it.skipIf(!device).each(['catamaran', 'dinghy', 'workboat', 'fireboat'] as const
         { throttle: 1, rudder: -1, until: 7.5 },
       ],
       {
-        hasWaves: true,
+        swell: WAVES,
         guide: ({ collider, position }) => {
           lean = Math.max(lean, Math.abs(rotateVector(collider.rotation!, [0, 0, 1])[1]));
           leap = Math.max(leap, position[1] - rest);
@@ -146,6 +153,49 @@ it.skipIf(!device).each(['catamaran', 'dinghy', 'workboat', 'fireboat'] as const
     );
     expect(lean).toBeLessThan(0.35);
     expect(leap).toBeLessThan(0.7);
+  },
+);
+
+// Each hop would throw it into the next one.
+it.skipIf(!device).each(['catamaran', 'dinghy', 'workboat'] as const)(
+  'lets a %s settle again after a turn on calm water',
+  async (name) => {
+    const heights: number[] = [];
+    await sail(
+      name,
+      [
+        { throttle: 1, rudder: 0, until: 3 },
+        { throttle: 1, rudder: 1, until: 4 },
+        { throttle: 1, rudder: 0, until: 7 },
+      ],
+      { guide: ({ position }) => heights.push(position[1]) },
+    );
+    const hops = heights.slice(-90).map((y, i, all) => y - all[Math.max(i - 15, 0)]!);
+    expect(Math.max(...hops.map(Math.abs))).toBeLessThan(0.12);
+  },
+);
+
+// Light ones would jump from crest to crest, and lean with every slope.
+it.skipIf(!device).each(['catamaran', 'workboat', 'fireboat'] as const)(
+  'has enough weight in a %s to cut through the waves ahead',
+  async (name) => {
+    const swell = WAVES.map((wave) => ({ ...wave, direction: [-wave.direction[1], 0.3] as const }));
+    const [heights, noses, waves, slopes]: number[][] = [[], [], [], []];
+    let time = 0;
+    await sail(name, [{ throttle: 1, rudder: 0, until: 7.5 }], {
+      swell,
+      guide: ({ collider, position: [x, y, z] }) => {
+        time += 1 / 60;
+        if (time < 4) return;
+        const wave = waveAt(swell, x, z, time, SEA_LEVEL, 1);
+        heights!.push(y);
+        noses!.push(rotateVector(collider.rotation!, [1, 0, 0])[1]);
+        waves!.push(wave.height);
+        slopes!.push(wave.slope[0]);
+      },
+    });
+    expect(spreadOf(heights!)).toBeLessThan(1.1 * spreadOf(waves!));
+    expect(spreadOf(noses!)).toBeLessThan(0.65 * spreadOf(slopes!));
   },
 );
 
@@ -162,7 +212,7 @@ it.skipIf(!device)('stops a catamaran at the edge of a level without turning it 
     ],
     {
       from: [limit - 90, AT_SEA[1] + 40],
-      hasWaves: true,
+      swell: WAVES,
       guide: ({ collider, max, mass, position }) => {
         const [halfLength, , halfWidth] = max;
         boundary.hold([{ pose: collider, halfLength, halfWidth, mass }]);

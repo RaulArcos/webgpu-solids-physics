@@ -3,6 +3,7 @@ import { FrameLoop } from './frame-loop';
 import { buildOnGpu, requestDevice } from './gpu/device';
 import { StageTimings } from './gpu/timings';
 import { PointerControls, type InteractionOptions } from './interaction/pointer-controls';
+import { NO_ROTATION } from './math/quaternion';
 import type { Vec3 } from './math/vec3';
 import {
   ResolutionGovernor,
@@ -22,11 +23,13 @@ import { resolveAppearance, type AppearanceOptions } from './rendering/appearanc
 import { OrbitCamera, type CameraOptions } from './rendering/orbit-camera';
 import type { Model } from './rendering/model';
 import { SolidsRenderer } from './rendering/solids-renderer';
+import type { Body } from './simulation/body';
 import type { Collider } from './simulation/collider';
 import { createSimulationConfig, type TankSize } from './simulation/config';
 import { EmitterFlow } from './simulation/emitter';
 import { FixedStepClock } from './simulation/fixed-step-clock';
 import type { GranularSimulation } from './simulation/granular-simulation';
+import type { Pose } from './simulation/pose';
 
 /**
  * Lengths are in metres and time in seconds. The origin is the centre of the tank floor, with Y up.
@@ -114,6 +117,7 @@ export class Solids {
   #appearance: AppearanceOptions;
   #gravity: Vec3;
   #time = 0;
+  #pictureTime = 0;
   #destroyed = false;
 
   /** @internal */
@@ -242,6 +246,23 @@ export class Solids {
     return this.#timings?.results ?? new Map();
   }
 
+  /**
+   * The simulated second that the next picture shows. In `onFrame`, that is a little after `time`,
+   * since nothing has moved yet.
+   */
+  get pictureTime(): number {
+    return this.#pictureTime;
+  }
+
+  /**
+   * Where a body or a loose collider is in the next picture. Its own `position` comes back from the GPU a
+   * few frames late, which makes a camera that follows something fast stutter. This makes up for that.
+   */
+  poseOf(solid: Body | Collider): Pose {
+    const { position, rotation = NO_ROTATION } = solid;
+    return this.#simulation.colliders.poseAt(solid, this.#pictureTime) ?? { position, rotation };
+  }
+
   get playing(): boolean {
     return this.#loop.running;
   }
@@ -282,6 +303,7 @@ export class Solids {
   }
 
   #advance(elapsed: number): void {
+    this.#pictureTime = this.#time + this.#drawnAfter(elapsed);
     for (const callback of this.#frameCallbacks) callback(elapsed);
     if (this.#destroyed) return;
     if (this.#governor?.update(elapsed)) this.#setCanvasSize();
@@ -301,8 +323,15 @@ export class Solids {
       this.#render(encoder);
       this.#timings?.record(encoder);
     });
-    this.#simulation.colliders.finishRead();
+    this.#simulation.colliders.finishRead(this.#time);
     this.#timings?.finish();
+  }
+
+  /** Seconds between the last substep so far and what is drawn at the end of this frame. */
+  #drawnAfter(elapsed: number): number {
+    const due = this.#clock.due(elapsed);
+    const { timeStep } = this.#clock;
+    return this.#performance.smoothMotion ? due : Math.floor(due / timeStep) * timeStep;
   }
 
   #resize(): void {

@@ -32,7 +32,7 @@ export interface Helm {
 export const DENSITY = (1000 * DRAUGHT) / HULL[1];
 const WALL = 0.38;
 /** The wheelhouse stands on a gantry over the stern, so the hold runs all the way below it. */
-const CABIN = { x: -3.1, from: 1.75, to: 3.35, length: 1.3 } as const;
+export const CABIN = { x: -3.1, from: 1.75, to: 3.35, length: 1.3 } as const;
 
 const GRAVITY = 9.81;
 const THRUST = 19_000;

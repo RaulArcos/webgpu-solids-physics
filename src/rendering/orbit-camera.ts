@@ -11,6 +11,17 @@ export interface CameraOptions {
   zoom?: number;
 }
 
+/** A place to look from that is not on a circle, such as the seat of a driver. */
+export interface Eye {
+  readonly position: Vec3;
+  /** Where it looks. The length does not matter. */
+  readonly direction: Vec3;
+  /** What is up in the picture. Defaults to the sky. */
+  readonly up?: Vec3;
+  /** Degrees from the bottom of the picture to the top. Defaults to 60. */
+  readonly fieldOfView?: number;
+}
+
 /** Everything the renderer needs to know about the camera for one frame. */
 export interface CameraFrame {
   readonly position: Vec3;
@@ -26,6 +37,9 @@ const FIELD_OF_VIEW = (30 * Math.PI) / 180;
 const MIN_ELEVATION = 2;
 const MAX_ELEVATION = 88;
 const RADIANS = Math.PI / 180;
+const EYE_FIELD_OF_VIEW = 60;
+/** Metres from an eye at which things are cut off. */
+const EYE_NEAR = 0.12;
 
 /** Space left around the subject. */
 const MARGIN = 1.06;
@@ -38,6 +52,8 @@ export class OrbitCamera {
 
   /** The point the camera looks at. Starts at the centre of the tank. Move it to follow something. */
   target: Vec3;
+  /** Looks from here instead of circling around the target. Move it every frame to ride along. */
+  eye: Eye | null = null;
   readonly #center: Vec3;
   /** Half the size of the box. */
   readonly #extent: Vec3;
@@ -61,6 +77,7 @@ export class OrbitCamera {
   }
 
   frame(aspect: number): CameraFrame {
+    if (this.eye) return this.#fromEye(this.eye, aspect);
     const halfHeight = Math.tan(FIELD_OF_VIEW / 2);
     const halfWidth = halfHeight * aspect;
 
@@ -87,6 +104,24 @@ export class OrbitCamera {
       up: scale(up, halfHeight),
       view: lookAt(position, this.target),
       projection: perspective(FIELD_OF_VIEW, aspect, near, distance + reach),
+    };
+  }
+
+  #fromEye(eye: Eye, aspect: number): CameraFrame {
+    const fieldOfView = (eye.fieldOfView ?? EYE_FIELD_OF_VIEW) * RADIANS;
+    const halfHeight = Math.tan(fieldOfView / 2);
+    const forward = normalize(eye.direction);
+    const right = normalize(cross(forward, eye.up ?? [0, 1, 0]));
+    const up = cross(right, forward);
+    const position = eye.position;
+    const reach = length(this.#extent) * 2 + length(subtract(eye.position, this.#center));
+    return {
+      position,
+      forward,
+      right: scale(right, halfHeight * aspect),
+      up: scale(up, halfHeight),
+      view: lookAt(position, add(position, forward), up),
+      projection: perspective(fieldOfView, aspect, EYE_NEAR, reach),
     };
   }
 
